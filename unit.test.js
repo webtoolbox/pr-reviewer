@@ -6856,3 +6856,232 @@ describe('Repo write guard wiring (main process)', () => {
     expect(mainSource).toContain('**Checkout**: ${repoPath}');
   });
 });
+
+// ── Find bar: a search must never leave the box unfocused ────────────────────
+// Chromium moves the focus out of the find box while it selects a match in the
+// page, so every keystroke after the first search landed on the page body: the
+// box looked frozen and nothing was searched. It only happens for a query that
+// HAS matches, which is why searching nonsense looked fine.
+describe('Find bar keeps the caret in the box after a search', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+
+  const savedKeys = ['document', 'window', 'findSearchUntil', 'refocusFindInputIfBlurred'];
+  let saved;
+
+  beforeEach(() => {
+    saved = {};
+    for (const k of savedKeys) saved[k] = global[k];
+  });
+
+  afterEach(() => {
+    for (const k of savedKeys) {
+      if (saved[k] === undefined) delete global[k];
+      else global[k] = saved[k];
+    }
+  });
+
+  // Minimal DOM: only the elements the find code touches, plus a body to blur to.
+  function stubDom({ activeElement, barDisplay = 'block' } = {}) {
+    const make = (id) => ({
+      id, value: '', textContent: '', selectionStart: 0, selectionEnd: 0,
+      style: { display: barDisplay }, focusCalls: 0, blurCalls: 0,
+      classList: { add() {}, remove() {}, contains() { return false; }, toggle() {} },
+      focus() { this.focusCalls++; dom.activeElement = this; },
+      blur() { this.blurCalls++; dom.activeElement = dom.body; }
+    });
+    const dom = {
+      body: { id: 'body' }, documentElement: { id: 'html' },
+      activeElement: activeElement || null
+    };
+    dom.findInput = make('find-input');
+    dom.findCount = make('find-count');
+    dom.findBar = make('find-bar');
+    dom.activeElement = activeElement || dom.body;
+    global.document = {
+      body: dom.body,
+      documentElement: dom.documentElement,
+      get activeElement() { return dom.activeElement; },
+      getElementById: (id) => ({ 'find-input': dom.findInput, 'find-count': dom.findCount, 'find-bar': dom.findBar }[id] || null)
+    };
+    return dom;
+  }
+
+  // The real helper, extracted from the source, so these tests exercise the
+  // DOM reads (activeElement / bar visibility) rather than a stand-in.
+  function loadRefocusHelper() {
+    global.refocusFindInputIfBlurred = eval('(' + extractFunctionBody(src, 'refocusFindInputIfBlurred') + ')');
+    return global.refocusFindInputIfBlurred;
+  }
+
+  test('updateFindCount puts the caret back when a search blurred the box', () => {
+    const dom = stubDom();
+    global.findSearchUntil = Date.now() + 3000;
+    global.restorePendingFind = () => {};
+    global.setTimeout = () => 0;
+    loadRefocusHelper();
+    const updateFindCount = eval('(' + extractFunctionBody(src, 'updateFindCount') + ')');
+
+    updateFindCount({ matches: 3, activeMatchOrdinal: 1 });
+
+    expect(dom.findInput.focusCalls).toBe(1);
+    expect(global.document.activeElement).toBe(dom.findInput);
+    expect(dom.findCount.textContent).toBe('1/3');
+  });
+
+  test('updateFindCount never steals the caret from a field the reviewer moved to', () => {
+    const textarea = { tagName: 'TEXTAREA', id: 'review-body' };
+    const dom = stubDom({ activeElement: textarea });
+    global.findSearchUntil = Date.now() + 3000;
+    global.restorePendingFind = () => {};
+    global.setTimeout = () => 0;
+    loadRefocusHelper();
+    const updateFindCount = eval('(' + extractFunctionBody(src, 'updateFindCount') + ')');
+
+    updateFindCount({ matches: 3, activeMatchOrdinal: 1 });
+
+    expect(dom.findInput.focusCalls).toBe(0);
+    expect(global.document.activeElement).toBe(textarea);
+  });
+
+  test('updateFindCount ignores a result from outside a search window', () => {
+    const dom = stubDom();
+    global.findSearchUntil = 0; // window expired (or no search of ours is live)
+    global.restorePendingFind = () => {};
+    global.setTimeout = () => 0;
+    loadRefocusHelper();
+    const updateFindCount = eval('(' + extractFunctionBody(src, 'updateFindCount') + ')');
+
+    updateFindCount({ matches: 3, activeMatchOrdinal: 1 });
+
+    expect(dom.findInput.focusCalls).toBe(0);
+  });
+
+  test('updateFindCount leaves a closed find bar alone', () => {
+    const dom = stubDom({ barDisplay: 'none' });
+    global.findSearchUntil = Date.now() + 3000;
+    global.restorePendingFind = () => {};
+    global.setTimeout = () => 0;
+    loadRefocusHelper();
+    const updateFindCount = eval('(' + extractFunctionBody(src, 'updateFindCount') + ')');
+
+    updateFindCount({ matches: 3, activeMatchOrdinal: 1 });
+
+    expect(dom.findInput.focusCalls).toBe(0);
+  });
+
+  test('runFind opens the refocus window for the search it starts', () => {
+    const dom = stubDom();
+    global.findMatchCase = false;
+    global.findStarted = false;
+    global.lastFindQuery = '';
+    global.findSearchUntil = 0;
+    global.pendingFindRestore = null;
+    global.window = { electronAPI: { findInPage: () => {}, stopFindInPage: () => {} } };
+    global.setTimeout = () => 0;
+    const runFind = eval('(' + extractFunctionBody(src, 'runFind') + ')');
+    dom.findInput.value = 'the';
+
+    runFind('restart');
+
+    expect(global.findSearchUntil).toBeGreaterThan(Date.now());
+  });
+
+  test('openFindBar refocuses an already-open bar only when the caret left it', () => {
+    const dom = stubDom();
+    const openFindBar = eval('(' + extractFunctionBody(src, 'openFindBar') + ')');
+
+    // caret elsewhere (search moved it to the body): take it back
+    global.findSearchUntil = 0;
+    dom.activeElement = dom.body;
+    openFindBar();
+    expect(dom.findInput.focusCalls).toBe(1);
+
+    // caret already in the box: do NOT refocus (a double Cmd+F must not reset it)
+    dom.findInput.focusCalls = 0;
+    openFindBar();
+    expect(dom.findInput.focusCalls).toBe(0);
+    expect(dom.findBar.style.display).toBe('block');
+  });
+});
+
+// ── PR dropdown: reload button ───────────────────────────────────────────────
+describe('PR dropdown reload button', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+
+  test('the button renders an icon and lives in the search row', () => {
+    const prReloadButtonHtml = eval('(' + extractFunctionBody(src, 'prReloadButtonHtml') + ')');
+    const html = prReloadButtonHtml();
+    expect(html).toContain('id="pr-reload"');
+    expect(html).toContain('class="pr-reload-btn"');
+    expect(html).toContain('<svg');
+    expect(html).toContain('title="Reload PR list"');
+    // present in BOTH render branches (list with items and the empty state)
+    const renderBody = extractFunctionBody(src, 'renderPrList');
+    expect((renderBody.match(/\$\{prReloadButtonHtml\(\)\}/g) || []).length).toBe(2);
+    expect((renderBody.match(/wirePrReloadButton\(\);/g) || []).length).toBe(2);
+  });
+
+  test('the reload button is styled and spins while working', () => {
+    const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+    expect(html).toContain('.pr-reload-btn {');
+    expect(html).toContain('.pr-reload-btn.spinning svg { animation: pr-reload-spin');
+    expect(html).toContain('@keyframes pr-reload-spin');
+    // the search row is a flex row so the icon sits at the right of the input
+    expect(html).toMatch(/\.pr-search-wrapper \{[\s\S]{0,200}display: flex;/);
+    expect(html).toMatch(/\.pr-search-wrapper input \{[\s\S]{0,80}flex: 1/);
+  });
+
+  test('clicking it refreshes the list through refreshPrList and toasts', async () => {
+    const handlers = {};
+    const btn = {
+      id: 'pr-reload', disabled: false, isConnected: true,
+      classList: {
+        _s: new Set(),
+        add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); }, contains(c) { return this._s.has(c); }
+      },
+      addEventListener: (evt, fn) => { handlers[evt] = fn; }
+    };
+    global.document = { getElementById: (id) => (id === 'pr-reload' ? btn : null) };
+    global.window = {};
+    let refreshed = 0;
+    global.refreshPrList = async () => { refreshed++; return [{ number: 1 }, { number: 2 }]; };
+    const toasts = [];
+    global.showToast = (msg, type) => { toasts.push({ msg, type }); return { _dismiss: () => toasts.push({ msg: '__dismissed', type: 'dismiss' }) }; };
+
+    const wirePrReloadButton = eval('(' + extractFunctionBody(src, 'wirePrReloadButton') + ')');
+    wirePrReloadButton();
+    expect(typeof handlers.click).toBe('function');
+
+    // stops the click from reaching the document listener that closes the dropdown
+    let stopped = false;
+    await handlers.click({ stopPropagation: () => { stopped = true; } });
+
+    expect(stopped).toBe(true);
+    expect(refreshed).toBe(1);
+    expect(btn.disabled).toBe(false);
+    expect(btn.classList.contains('spinning')).toBe(false);
+    expect(toasts.some(t => t.type === 'progress')).toBe(true);
+    expect(toasts.some(t => t.msg === '__dismissed')).toBe(true); // no lingering progress toast
+    expect(toasts.some(t => /PR list reloaded — 2 pending/.test(t.msg))).toBe(true);
+  });
+
+  test('a failed reload reports an error instead of a count', async () => {
+    const handlers = {};
+    const btn = {
+      id: 'pr-reload', disabled: false, isConnected: true,
+      classList: { add() {}, remove() {}, contains() { return false; } },
+      addEventListener: (evt, fn) => { handlers[evt] = fn; }
+    };
+    global.document = { getElementById: (id) => (id === 'pr-reload' ? btn : null) };
+    global.window = {};
+    global.refreshPrList = async () => null;
+    const toasts = [];
+    global.showToast = (msg, type) => { toasts.push({ msg, type }); return { _dismiss: () => {} }; };
+
+    const wirePrReloadButton = eval('(' + extractFunctionBody(src, 'wirePrReloadButton') + ')');
+    wirePrReloadButton();
+    await handlers.click({ stopPropagation: () => {} });
+
+    expect(toasts.some(t => t.type === 'error' && /Could not reload/.test(t.msg))).toBe(true);
+  });
+});

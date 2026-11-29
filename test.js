@@ -4567,6 +4567,142 @@ async function runTests() {
     JSON.stringify(hiddenPathFiltered) === JSON.stringify([]),
     JSON.stringify(hiddenPathFiltered));
 
+  // ── Cmd+F: a search must leave the caret in the find box ────────────────
+  // Chromium moves the focus to the page body while it selects a match, which
+  // used to make every keystroke after the first search land on the page: the
+  // box looked frozen and nothing was searched.
+  // Focus emulation is needed because document.activeElement is ignored in a
+  // window that is not focused (the test window is hidden).
+  const dbg = mainWindow.webContents.debugger;
+  let dbgAttached = false;
+  try {
+    dbg.attach('1.3');
+    dbgAttached = true;
+    await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+  } catch (err) {
+    log('focus emulation unavailable: ' + err.message);
+  }
+
+  const findFocus = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      openFindBar();
+      const input = document.getElementById('find-input');
+      input.focus();
+      input.value = 'alpha';
+      const startedInBox = document.activeElement === input;
+
+      // this is what Chromium does when the search selects a match
+      input.blur();
+      const blurredTo = document.activeElement === document.body ? 'body' : (document.activeElement || {}).id;
+
+      findSearchUntil = Date.now() + 3000;
+      updateFindCount({ matches: 4, activeMatchOrdinal: 2 });
+      const restored = document.activeElement === input;
+      const countText = document.getElementById('find-count').textContent;
+
+      // a reviewer who moved into a text field keeps the caret there
+      // (the review textarea can be 0x0 in this fixture, and focus() needs a box)
+      const probe = document.createElement('input');
+      probe.id = 'focus-probe';
+      probe.type = 'text';
+      document.body.appendChild(probe);
+      probe.focus();
+      const focusMovedToProbe = document.activeElement === probe;
+      findSearchUntil = Date.now() + 3000;
+      updateFindCount({ matches: 4, activeMatchOrdinal: 2 });
+      const keptInField = document.activeElement === probe;
+
+      // a stale result (outside any live search) must not pull the caret either
+      findSearchUntil = 0;
+      closeFindBar();
+      updateFindCount({ matches: 4, activeMatchOrdinal: 2 });
+      const keptAfterStale = document.activeElement === probe;
+      probe.remove();
+
+      const barHidden = document.getElementById('find-bar').style.display === 'none';
+      input.value = '';
+      return { startedInBox, blurredTo, restored, countText, focusMovedToProbe, keptInField, keptAfterStale, barHidden };
+    })()
+  `);
+
+  assert('Find: the box holds the caret when the bar opens',
+    findFocus.startedInBox === true, JSON.stringify(findFocus));
+  assert('Find: a search that would blur the box gets the caret back',
+    findFocus.restored === true && findFocus.blurredTo === 'body', JSON.stringify(findFocus));
+  assert('Find: the match count still updates after the refocus',
+    findFocus.countText === '2/4', findFocus.countText);
+  assert('Find: a result never steals the caret from the field the reviewer is typing in',
+    findFocus.focusMovedToProbe === true && findFocus.keptInField === true, JSON.stringify(findFocus));
+  assert('Find: a stale result cannot pull the caret into a closed find bar',
+    findFocus.keptAfterStale === true && findFocus.barHidden === true, JSON.stringify(findFocus));
+
+  if (dbgAttached) { try { dbg.detach(); } catch (err) { /* already gone */ } }
+
+  // ── PR dropdown: reload button ──────────────────────────────────────────
+  global.__listAllPrsCalls = 0;
+  const prReloadToggleResult = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const saved = { cached: cachedPrList, repos: checkedRepos, open: prDropdownOpen };
+      cachedPrList = [
+        { number: 101, title: 'Fix login bug', author: 'alice', created: '2026-07-20T10:00:00Z', assignees: [], draft: false, repo: 'webtoolbox/Website-Toolbox' }
+      ];
+      checkedRepos = [{ owner: 'webtoolbox', name: 'Website-Toolbox', checked: true }];
+      prDropdown.classList.add('open');
+      prDropdownOpen = true;
+      renderPrList(cachedPrList);
+
+      const btn = document.getElementById('pr-reload');
+      const input = document.getElementById('pr-search');
+      const row = btn && btn.closest('.pr-search-wrapper');
+      const br = btn && btn.getBoundingClientRect();
+      const ir = input && input.getBoundingClientRect();
+      const geom = {
+        present: !!btn,
+        inSearchRow: !!row && row === input.parentElement,
+        onSameRow: !!br && Math.abs((br.top + br.height / 2) - (ir.top + ir.height / 2)) < 6,
+        rightOfInput: !!br && br.left >= ir.right - 1,
+        svgCount: btn ? btn.querySelectorAll('svg').length : 0,
+        title: btn ? btn.getAttribute('title') : ''
+      };
+
+      btn.click();
+      const spinning = btn.disabled === true && btn.classList.contains('spinning');
+
+      await new Promise(r => setTimeout(r, 1500));
+      const out = {
+        geom, spinning,
+        stillOpen: prDropdown.classList.contains('open'),
+        items: document.querySelectorAll('#pr-dropdown .pr-item').length,
+        header: (document.querySelector('#pr-dropdown .pr-dropdown-header') || {}).textContent || '',
+        hasButtonAfterReload: !!document.getElementById('pr-reload'),
+        toasts: [...document.querySelectorAll('.toast')].map(t => t.textContent.trim())
+      };
+
+      cachedPrList = saved.cached;
+      checkedRepos = saved.repos;
+      prDropdownOpen = saved.open;
+      prDropdown.classList.remove('open');
+      return out;
+    })()
+  `);
+
+  assert('PR dropdown: the reload button is in the search row, right of the input',
+    prReloadToggleResult.geom.present && prReloadToggleResult.geom.inSearchRow && prReloadToggleResult.geom.onSameRow && prReloadToggleResult.geom.rightOfInput,
+    JSON.stringify(prReloadToggleResult.geom));
+  assert('PR dropdown: the reload button draws one circular-arrow icon and says what it does',
+    prReloadToggleResult.geom.svgCount === 1 && prReloadToggleResult.geom.title === 'Reload PR list',
+    JSON.stringify(prReloadToggleResult.geom));
+  assert('PR dropdown: clicking reload spins and disables the icon',
+    prReloadToggleResult.spinning === true, JSON.stringify(prReloadToggleResult));
+  assert('PR dropdown: reload refetches the list over IPC',
+    (global.__listAllPrsCalls || 0) >= 1, 'list-all-prs calls: ' + global.__listAllPrsCalls);
+  assert('PR dropdown: reload keeps the dropdown open and re-renders the list',
+    prReloadToggleResult.stillOpen === true && prReloadToggleResult.items === 3 && prReloadToggleResult.hasButtonAfterReload === true,
+    JSON.stringify(prReloadToggleResult));
+  assert('PR dropdown: reload reports the fresh count in a toast',
+    prReloadToggleResult.toasts.some(t => /PR list reloaded/.test(t)) && prReloadToggleResult.header.includes('(3)'),
+    JSON.stringify({ toasts: prReloadToggleResult.toasts, header: prReloadToggleResult.header }));
+
   // Leave the suite on the fixture diff, exactly as we found it
   await mainWindow.webContents.executeJavaScript(`
     loadDiff(${JSON.stringify(diffContent)});
@@ -4647,6 +4783,8 @@ ipcMain.handle('list-repos', async () => ({
 }));
 ipcMain.handle('save-repos', async (event, repos) => ({ success: true }));
 ipcMain.handle('list-all-prs', async (event, { repos, filter }) => ({
+  // counted so the PR-dropdown reload button can be verified end to end
+  __listAllPrsCalls: (global.__listAllPrsCalls = (global.__listAllPrsCalls || 0) + 1),
   prs: [
     { number: 101, title: 'Fix login bug', author: 'alice', created: '2026-07-20T10:00:00Z', reviewers: ['webtoolbox'], assignees: ['alice', 'bob'], draft: false, repo: 'webtoolbox/Website-Toolbox' },
     { number: 102, title: 'Add dark mode', author: 'bob', created: '2026-07-21T10:00:00Z', reviewers: [], assignees: ['charlie'], draft: true, repo: 'webtoolbox/Website-Toolbox' },

@@ -3201,6 +3201,27 @@ let lastFindQuery = '';
 // Enter presses advance to the next/previous match.
 let findStarted = false;
 
+// Deadline until which a search we started is still settling. Chromium moves
+// the focus OUT of the find box when a search selects a match in the page (the
+// matched text takes the selection), so every keystroke after the first search
+// went to the page body — the box looked frozen and nothing was searched. It
+// only happens when the query HAS matches, which is why an empty result looked
+// fine. The blur lands a moment before the result arrives, so the caret is put
+// back when the result comes in, and once more just after in case they race.
+let findSearchUntil = 0;
+
+function refocusFindInputIfBlurred() {
+  if (Date.now() > findSearchUntil) return;
+  const bar = document.getElementById('find-bar');
+  const input = document.getElementById('find-input');
+  if (!bar || !input || bar.style.display === 'none') return;
+  const active = document.activeElement;
+  // Only when the focus went nowhere. Never pull the caret out of a field the
+  // reviewer moved to on purpose (comment box, review body, AI chat input).
+  if (active && active !== document.body && active !== document.documentElement) return;
+  try { input.focus(); } catch (e) { /* focus is best-effort */ }
+}
+
 function openFindBar() {
   const bar = document.getElementById('find-bar');
   const input = document.getElementById('find-input');
@@ -3209,9 +3230,15 @@ function openFindBar() {
   bar.style.display = 'block';
   if (!wasHidden) {
     // The bar is already open — this is a second Cmd+F (on macOS the menu
-    // accelerator AND the page keydown handler can both fire). Do NOT refocus,
-    // clear, or re-run the search: doing so resets the caret and swallows what
-    // the user is typing. Let the existing open state stand.
+    // accelerator AND the page keydown handler can both fire). Do NOT refocus
+    // unconditionally, clear, or re-run the search: doing so resets the caret
+    // and swallows what the user is typing. Only take the caret back when it
+    // is somewhere else (a search moved it to the page body, or the reviewer
+    // clicked into the diff), so Cmd+F always leaves the box typeable.
+    if (document.activeElement !== input) {
+      findSearchUntil = Date.now() + 3000;
+      try { input.focus(); } catch (e) { /* focus is best-effort */ }
+    }
     return;
   }
   input.focus();
@@ -3273,6 +3300,10 @@ function runFind(direction) {
     options.forward = true;
   }
   findStarted = true;
+  // The search is about to move the focus to the page body when it selects a
+  // match (see refocusFindInputIfBlurred) — keep the door open for a refocus
+  // until the result has landed.
+  findSearchUntil = Date.now() + 3000;
   // Clear the box value before the (async) findInPage call so the search
   // engine does not match the query text sitting in the box itself. The value
   // is restored when the match-count event comes back, not synchronously —
@@ -3309,6 +3340,10 @@ function updateFindCount(result) {
   // The async search has completed and produced a match count — restore the
   // query text we cleared out of the box before the search ran.
   restorePendingFind();
+  // Chromium blurred the box while selecting the match; put the caret back so
+  // the next keystroke reaches the box instead of the page body.
+  refocusFindInputIfBlurred();
+  setTimeout(refocusFindInputIfBlurred, 150);
   const count = document.getElementById('find-count');
   if (!count) return;
   const total = result.matches;
@@ -4515,6 +4550,45 @@ async function refreshPrList() {
   } catch { return null; }
 }
 
+// Reload button for the PR dropdown (the circular-arrow icon in the search
+// row). It sits inside the sticky search row so it stays reachable while the
+// list scrolls. Every renderPrList() recreates it, so the handler is wired
+// fresh each time.
+function prReloadButtonHtml() {
+  return `<button class="pr-reload-btn" id="pr-reload" title="Reload PR list" aria-label="Reload PR list">
+        <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10"/><path d="M20.49 15a9 9 0 0 1-14.85 3.36L1 14"/></svg>
+      </button>`;
+}
+
+function wirePrReloadButton() {
+  const btn = document.getElementById('pr-reload');
+  if (!btn) return;
+  btn.addEventListener('click', async (e) => {
+    e.stopPropagation(); // never let the click close the dropdown
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.classList.add('spinning');
+    const loadingToast = typeof showToast === 'function' ? showToast('Reloading PR list…', 'progress', 20000) : null;
+    const clearLoading = () => { if (loadingToast && loadingToast._dismiss) loadingToast._dismiss(); };
+    try {
+      const prs = await refreshPrList();
+      clearLoading();
+      if (!prs) showToast('Could not reload the PR list', 'error', 6000);
+      else if (prs.length === 0) showToast('PR list reloaded — nothing pending', 'success', 3000);
+      else showToast(`PR list reloaded — ${prs.length} pending`, 'success', 3000);
+    } catch (err) {
+      clearLoading();
+      showToast('Could not reload the PR list', 'error', 6000);
+    } finally {
+      // refreshPrList re-renders the dropdown, which replaces this element.
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.classList.remove('spinning');
+      }
+    }
+  });
+}
+
 // Render PR list into the dropdown
 function renderPrList(prs, filterText) {
   const searchValue = (filterText || '').toLowerCase().trim();
@@ -4537,9 +4611,11 @@ function renderPrList(prs, filterText) {
       <div class="pr-search-wrapper">
         <span class="search-icon"><svg viewBox="0 0 24 24" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
         <input type="text" id="pr-search" placeholder="Search PRs by title, author, or number...">
+        ${prReloadButtonHtml()}
       </div>
       <div class="pr-dropdown-header">Pull Requests Pending Review</div>
       <div class="pr-empty">No PRs match your filter</div>`;
+    wirePrReloadButton();
     return;
   }
 
@@ -4548,6 +4624,7 @@ function renderPrList(prs, filterText) {
     <div class="pr-search-wrapper">
       <span class="search-icon"><svg viewBox="0 0 24 24" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
       <input type="text" id="pr-search" placeholder="Search PRs by title, author, or number..." value="${escapeHtml(searchValue)}">
+      ${prReloadButtonHtml()}
     </div>
     <div class="pr-dropdown-header">Pull Requests Pending Review (${filtered.length}${searchValue ? ' of ' + prs.length : ''})</div>`;
   for (const pr of filtered) {
@@ -4577,6 +4654,7 @@ function renderPrList(prs, filterText) {
     html += `<div class="pr-empty">No PRs match "${escapeHtml(searchValue)}"</div>`;
   }
   prDropdown.innerHTML = html;
+  wirePrReloadButton();
 
   // Wire up search input
   const searchInput = document.getElementById('pr-search');

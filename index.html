@@ -311,6 +311,7 @@
     .pr-search-wrapper {
       padding: 8px 12px; border-bottom: 1px solid #21262d;
       position: sticky; top: 0; background: #161b22; z-index: 1;
+      display: flex; align-items: center; gap: 6px;
     }
     .pr-search-wrapper .search-icon {
       position: absolute; left: 20px; top: 50%; transform: translateY(-50%);
@@ -320,12 +321,26 @@
       width: 14px; height: 14px; stroke: #484f58; fill: none;
     }
     .pr-search-wrapper input {
-      width: 100%; background: #0d1117; border: 1px solid #30363d;
+      flex: 1; min-width: 0; width: 100%; background: #0d1117; border: 1px solid #30363d;
       border-radius: 8px; color: #c9d1d9; padding: 6px 10px 6px 30px;
       font-size: 13px; outline: none;
     }
     .pr-search-wrapper input:focus { border-color: #58a6ff; }
     .pr-search-wrapper input::placeholder { color: #484f58; }
+    /* Reload button in the PR dropdown's search row */
+    .pr-reload-btn {
+      flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+      background: #0d1117; border: 1px solid #30363d; border-radius: 8px;
+      color: #8b949e; cursor: pointer; padding: 5px 7px; transition: all 0.15s;
+    }
+    .pr-reload-btn svg {
+      width: 14px; height: 14px; fill: none; stroke: currentColor;
+      stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+    }
+    .pr-reload-btn:hover { background: #21262d; color: #c9d1d9; border-color: #484f58; }
+    .pr-reload-btn:disabled { opacity: 0.55; cursor: default; }
+    .pr-reload-btn.spinning svg { animation: pr-reload-spin 0.8s linear infinite; }
+    @keyframes pr-reload-spin { to { transform: rotate(360deg); } }
     #pr-dropdown .pr-dropdown-header {
       padding: 10px 14px; border-bottom: 1px solid #30363d;
       font-size: 12px; color: #8b949e; font-weight: 600;
@@ -2028,6 +2043,8 @@
       }
       .pr-search-wrapper { background: #ffffff; border-bottom: 1px solid #d0d7de; }
       .pr-search-wrapper input { background: #ffffff; color: #24292f; border: 1px solid #d0d7de; }
+      .pr-reload-btn { background: #ffffff; color: #656d76; border: 1px solid #d0d7de; }
+      .pr-reload-btn:hover { background: #f6f8fa; color: #24292f; border-color: #8c959f; }
       .pr-search-wrapper input:focus { border-color: #0969da; }
 
       /* Review body */
