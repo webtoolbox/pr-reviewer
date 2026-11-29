@@ -3197,8 +3197,9 @@ function selectedText() {
 let findMatchCase = false;
 let lastFindQuery = '';
 // True once a search has actually run for the current query. Typing resets it,
-// so the first Enter press starts a fresh search (from the top) and subsequent
-// Enter presses advance to the next/previous match.
+// so an Enter that arrives before the typing pause has elapsed starts a fresh
+// search from the top, while an Enter after a search has run advances to the
+// next/previous match.
 let findStarted = false;
 
 // Deadline until which a search we started is still settling. Chromium moves
@@ -3253,6 +3254,8 @@ function closeFindBar() {
   const bar = document.getElementById('find-bar');
   const input = document.getElementById('find-input');
   const count = document.getElementById('find-count');
+  // A search waiting on the typing pause must not fire into a closed bar.
+  cancelScheduledFind();
   if (input) {
     lastFindQuery = input.value;
     input.classList.remove('no-match');
@@ -3319,19 +3322,20 @@ function runFind(direction) {
   setTimeout(() => { restorePendingFind(); }, 1500);
 }
 
-// Restore the query into the find box once the (async) search has run. Called
-// from the find-result handler, or as a fallback shortly after a search starts.
+// Put back the query text that runFind cleared out of the box while the search
+// ran. Called from the find-result handler and the safety-net timer; it only
+// ever fills an EMPTY box, so it can never overwrite or reorder what the
+// reviewer is typing (the input handler drops the pending copy as soon as they
+// type).
 function restorePendingFind() {
   if (!pendingFindRestore) return;
   const input = document.getElementById('find-input');
-  if (!input) return;
+  if (!input) { pendingFindRestore = null; return; }
   const { value, selStart, selEnd } = pendingFindRestore;
   pendingFindRestore = null;
-  // If the user typed something while the search was in flight, keep their
-  // text. Only restore into an empty box — and only when the box is still
-  // part of the same search (lastFindQuery matches the value we cleared).
-  if (input.value !== '') return;
+  // Only when the box still belongs to the search that cleared it.
   if (lastFindQuery !== value) return;
+  if (input.value !== '') return;
   input.value = value;
   try { input.setSelectionRange(selStart, selEnd); } catch {}
 }
@@ -3365,6 +3369,33 @@ function rerunActiveFind() {
   if (input && input.value) runFind('restart');
 }
 
+// Typing debounce: the search runs once the reviewer stops typing. 250ms covers
+// a normal typing burst (100-200ms per key) in one search, and the results come
+// back fast enough (~15ms on a 25-file diff) that the matches are already there
+// when they stop. The file viewer's own find bar debounces the same way (120ms,
+// over plain text instead of the rendered page).
+const FIND_TYPING_DELAY = 250;
+let findTypingTimer = null;
+
+function cancelScheduledFind() {
+  if (findTypingTimer) clearTimeout(findTypingTimer);
+  findTypingTimer = null;
+}
+
+function scheduleFindFromTyping() {
+  cancelScheduledFind();
+  findTypingTimer = setTimeout(() => {
+    findTypingTimer = null;
+    const bar = document.getElementById('find-bar');
+    const input = document.getElementById('find-input');
+    // The bar can be closed or the box emptied while the timer is pending —
+    // then there is nothing left to search.
+    if (!bar || !input || bar.style.display === 'none') return;
+    if (!input.value) return;
+    runFind('restart');
+  }, FIND_TYPING_DELAY);
+}
+
 function setupFindBar() {
   const input = document.getElementById('find-input');
   const nextBtn = document.getElementById('find-next');
@@ -3372,25 +3403,33 @@ function setupFindBar() {
   const caseBtn = document.getElementById('find-case');
   const closeBtn = document.getElementById('find-close');
   if (input) {
-    // Search runs ONLY on Enter. While typing, just reset the counter and clear
-    // any highlights from a previous query — do not search on every keystroke.
+    // Typing searches after a short pause. Per-keystroke searching was tried
+    // before and reverted (the diff can be ~1MB and every key started a search,
+    // leaving stale highlights) — the debounce means ONE search per burst of
+    // typing. The counter clears at once so it never shows a count for text the
+    // reviewer has already replaced.
     input.addEventListener('input', () => {
       findStarted = false;
-      // If a search was in flight and the user started typing, let the new
-      // text stand — drop the pending restore so we don't clobber it.
-      if (pendingFindRestore && input.value !== '') pendingFindRestore = null;
+      // A search in flight emptied the box (see runFind). What the reviewer is
+      // typing now is what matters, so drop the search's own copy of the query
+      // — it must never overwrite or reorder their text.
+      if (pendingFindRestore) pendingFindRestore = null;
       const count = document.getElementById('find-count');
       if (count) { count.textContent = '0/0'; count.classList.remove('no-match'); }
       input.classList.remove('no-match');
       if (window.electronAPI && window.electronAPI.stopFindInPage) {
         window.electronAPI.stopFindInPage('clearSelection');
       }
+      scheduleFindFromTyping();
     });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        // First Enter after typing starts a fresh search from the top; further
-        // Enters advance to the next/previous match.
+        // A search waiting on the typing pause must not fire after this Enter —
+        // it would restart the search and jump back to the first match.
+        cancelScheduledFind();
+        // Enter before the pause has elapsed starts the search from the top;
+        // once a search has run, Enter advances to the next/previous match.
         if (!findStarted) runFind('restart');
         else runFind(e.shiftKey ? 'prev' : 'next');
       } else if (e.key === 'Escape') {
@@ -3404,6 +3443,7 @@ function setupFindBar() {
   if (caseBtn) caseBtn.addEventListener('click', () => {
     findMatchCase = !findMatchCase;
     findStarted = false; // a different match-case is a new search from the top
+    cancelScheduledFind();
     runFind('restart');
   });
   if (closeBtn) closeBtn.addEventListener('click', closeFindBar);

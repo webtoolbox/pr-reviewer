@@ -3690,7 +3690,8 @@ async function runTests() {
   assert('Cmd+F opens find bar', findBarOpened === true);
 
   global.__findCalls = [];
-  // Typing must NOT trigger a search; only Enter does.
+  // Typing searches after a short pause (debounced), so matches appear while the
+  // reviewer is still in the box — but not once per keystroke.
   await mainWindow.webContents.executeJavaScript(`
     (() => {
       const input = document.getElementById('find-input');
@@ -3698,25 +3699,54 @@ async function runTests() {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()
   `);
-  await new Promise(resolve => setTimeout(resolve, 200));
-  assert('Typing does not trigger findInPage', global.__findCalls.length === 0, `calls=${global.__findCalls.length}`);
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert('Typing waits for the pause before searching', global.__findCalls.length === 0, `calls=${global.__findCalls.length}`);
   const findCountWhileTyping = await mainWindow.webContents.executeJavaScript(`document.getElementById('find-count').textContent`);
   assert('Counter stays 0/0 while typing', findCountWhileTyping === '0/0', `count="${findCountWhileTyping}"`);
 
-  // First Enter starts a fresh search from the top (restart).
-  await mainWindow.webContents.executeJavaScript(`
-    (() => {
-      const input = document.getElementById('find-input');
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    })()
-  `);
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const firstEnterCall = global.__findCalls[global.__findCalls.length - 1];
-  assert('Enter triggers findInPage with query', firstEnterCall && firstEnterCall.text === 'old', `text=${firstEnterCall && firstEnterCall.text}`);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const typedSearchCall = global.__findCalls[global.__findCalls.length - 1];
+  assert('Typing searches after the pause', global.__findCalls.length === 1 && typedSearchCall && typedSearchCall.text === 'old', `calls=${global.__findCalls.length} text=${typedSearchCall && typedSearchCall.text}`);
   // Fresh search: findNext must be left unset. Electron 37 keeps the yellow
   // match marks after stopFindInPage('clearSelection') when findNext was
   // explicitly sent as false, so closing the pane left highlights behind.
-  assert('First Enter searches from top', firstEnterCall && firstEnterCall.options && firstEnterCall.options.findNext === undefined && firstEnterCall.options.forward === true, `findNext=${firstEnterCall && firstEnterCall.options && JSON.stringify(firstEnterCall.options.findNext)}`);
+  assert('A typed search runs from the top', typedSearchCall && typedSearchCall.options && typedSearchCall.options.findNext === undefined && typedSearchCall.options.forward === true, `options=${typedSearchCall && JSON.stringify(typedSearchCall.options)}`);
+  const boxAfterTypedSearch = await mainWindow.webContents.executeJavaScript(`document.getElementById('find-input').value`);
+  assert('The query is back in the box after the search', boxAfterTypedSearch === 'old', `value="${boxAfterTypedSearch}"`);
+
+  // A second burst of typing replaces the first — one search, with the last text
+  await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      const input = document.getElementById('find-input');
+      input.value = 'older';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()
+  `);
+  await new Promise(resolve => setTimeout(resolve, 120));
+  await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      const input = document.getElementById('find-input');
+      input.value = 'older still';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()
+  `);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const burstCall = global.__findCalls[global.__findCalls.length - 1];
+  assert('A burst of typing searches once, with the text it settled on', global.__findCalls.length === 2 && burstCall.text === 'older still', `calls=${global.__findCalls.length} text=${burstCall && burstCall.text}`);
+
+  // Enter before the pause elapses searches straight away and cancels the pending one
+  await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      const input = document.getElementById('find-input');
+      input.value = 'newquery';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()
+  `);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const immediateCall = global.__findCalls[global.__findCalls.length - 1];
+  assert('Enter searches immediately without waiting for the pause', global.__findCalls.length === 3 && immediateCall.text === 'newquery', `calls=${global.__findCalls.length} text=${immediateCall && immediateCall.text}`);
+  assert('Enter cancels the pending typing search', immediateCall.options && immediateCall.options.findNext === undefined, `options=${immediateCall && JSON.stringify(immediateCall.options)}`);
 
   // Simulate a find result and check the counter updates
   await mainWindow.webContents.send('find-result', { activeMatchOrdinal: 2, matches: 14 });

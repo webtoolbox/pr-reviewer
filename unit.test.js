@@ -5706,6 +5706,8 @@ describe('Find bar highlights clear when the pane closes', () => {
     global.findStarted = true;
     global.lastFindQuery = '';
     global.pendingFindRestore = null;
+    // closeFindBar drops any search still waiting on the typing pause.
+    global.cancelScheduledFind = () => { global.__cancelled = (global.__cancelled || 0) + 1; };
 
     const closeFindBar = eval('(' + extractFunctionBody(src, 'closeFindBar') + ')');
     closeFindBar();
@@ -5713,6 +5715,7 @@ describe('Find bar highlights clear when the pane closes', () => {
     expect(stops).toContain('clearSelection');
     expect(findBar.style.display).toBe('none');
     expect(global.findStarted).toBe(false);
+    expect(global.__cancelled).toBe(1);
   });
 
   test('renderer source never asks Electron to find with findNext:false', () => {
@@ -6869,7 +6872,7 @@ describe('Repo write guard wiring (main process)', () => {
 describe('Find bar keeps the caret in the box after a search', () => {
   const src = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
 
-  const savedKeys = ['document', 'window', 'findSearchUntil', 'refocusFindInputIfBlurred'];
+  const savedKeys = ['document', 'window', 'findSearchUntil', 'refocusFindInputIfBlurred', 'findTypingTimer', 'runFind', 'lastFindQuery', 'pendingFindRestore', 'cancelScheduledFind', 'scheduleFindFromTyping'];
   let saved;
 
   beforeEach(() => {
@@ -7005,6 +7008,152 @@ describe('Find bar keeps the caret in the box after a search', () => {
     openFindBar();
     expect(dom.findInput.focusCalls).toBe(0);
     expect(dom.findBar.style.display).toBe('block');
+  });
+
+  // ── Typing searches, after a pause ─────────────────────────────────────────
+  // Per-keystroke searching was reverted once (stale highlights, a search per
+  // key on a ~1MB diff). The debounce keeps one search per burst of typing.
+
+  const FIND_DELAY = Number((src.match(/const FIND_TYPING_DELAY = (\d+);/) || [])[1] || 250);
+
+  function loadScheduler() {
+    // Both on global: scheduleFindFromTyping calls cancelScheduledFind by name.
+    global.cancelScheduledFind = eval('(' + extractFunctionBody(src, 'cancelScheduledFind') + ')');
+    global.scheduleFindFromTyping = eval('(' + extractFunctionBody(src, 'scheduleFindFromTyping') + ')');
+    global.FIND_TYPING_DELAY = FIND_DELAY;
+    return { scheduleFindFromTyping: global.scheduleFindFromTyping, cancelScheduledFind: global.cancelScheduledFind };
+  }
+
+  test('the typing debounce is a pause, not per keystroke', () => {
+    expect(FIND_DELAY).toBeGreaterThanOrEqual(100);
+    expect(FIND_DELAY).toBeLessThanOrEqual(500);
+  });
+
+  test('typing schedules one search, with the text the reviewer stopped on', () => {
+    jest.useFakeTimers();
+    const dom = stubDom();
+    dom.findInput.value = 'adm';
+    const calls = [];
+    global.findTypingTimer = null;
+    global.runFind = (d) => calls.push(d);
+    const { scheduleFindFromTyping } = loadScheduler();
+
+    scheduleFindFromTyping();
+    jest.advanceTimersByTime(FIND_DELAY - 50);
+    expect(calls).toEqual([]);
+    scheduleFindFromTyping(); // still typing — the wait starts over
+    jest.advanceTimersByTime(FIND_DELAY - 50);
+    expect(calls).toEqual([]);
+    jest.advanceTimersByTime(50); // the pause elapsed
+    expect(calls).toEqual(['restart']);
+    jest.useRealTimers();
+  });
+
+  test('a pending typing search does nothing when the bar closed or the box emptied', () => {
+    jest.useFakeTimers();
+    const calls = [];
+    global.findTypingTimer = null;
+    global.runFind = (d) => calls.push(d);
+    const { scheduleFindFromTyping } = loadScheduler();
+
+    const closed = stubDom({ barDisplay: 'none' });
+    closed.findInput.value = 'adm';
+    scheduleFindFromTyping();
+    jest.advanceTimersByTime(400);
+    expect(calls).toEqual([]);
+
+    const empty = stubDom();
+    empty.findInput.value = '';
+    global.findTypingTimer = null;
+    scheduleFindFromTyping();
+    jest.advanceTimersByTime(400);
+    expect(calls).toEqual([]);
+    jest.useRealTimers();
+  });
+
+  test('Enter cancels the search waiting on the typing pause', () => {
+    jest.useFakeTimers();
+    const dom = stubDom();
+    dom.findInput.value = 'adm';
+    const calls = [];
+    global.findTypingTimer = null;
+    global.runFind = (d) => calls.push(d);
+    const { scheduleFindFromTyping, cancelScheduledFind } = loadScheduler();
+
+    scheduleFindFromTyping();
+    cancelScheduledFind();
+    jest.advanceTimersByTime(1000);
+    expect(calls).toEqual([]);
+    jest.useRealTimers();
+  });
+
+  test('the box wires typing to the debounce and Enter to the cancel', () => {
+    const setup = extractFunctionBody(src, 'setupFindBar');
+    const inputHandler = setup.slice(setup.indexOf("addEventListener('input'"), setup.indexOf("addEventListener('keydown'"));
+    expect(inputHandler).toContain('scheduleFindFromTyping()');
+    const enterHandler = setup.slice(setup.indexOf("addEventListener('keydown'"), setup.indexOf('if (nextBtn)'));
+    expect(enterHandler).toContain('cancelScheduledFind()');
+    // the old Enter-only design must be gone
+    expect(setup).not.toContain('Search runs ONLY on Enter');
+  });
+
+  // ── The query text is never lost to the in-flight clear ────────────────────
+  // runFind empties the box while the search runs (so the engine does not count
+  // the query text in the box itself). Anything typed in that window has to
+  // come back with the query in front of it, or keystrokes are swallowed.
+
+  function restoreDom(input) {
+    global.document = { getElementById: (id) => (id === 'find-input' ? input : null) };
+    return input;
+  }
+
+  function makeInput(value) {
+    return {
+      value, selectionStart: value.length, selectionEnd: value.length,
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
+    };
+  }
+
+  test('an emptied box gets the query back at the caret it had', () => {
+    const input = restoreDom(makeInput(''));
+    global.lastFindQuery = 'adm';
+    global.pendingFindRestore = { value: 'adm', selStart: 1, selEnd: 1 };
+    const restorePendingFind = eval('(' + extractFunctionBody(src, 'restorePendingFind') + ')');
+
+    restorePendingFind();
+
+    expect(input.value).toBe('adm');
+    expect(input.selectionStart).toBe(1);
+    expect(global.pendingFindRestore).toBeNull();
+  });
+
+  test('characters typed while the search was in flight are kept as typed', () => {
+    // The input handler drops the search's own copy of the query, so a search
+    // that is still in flight can never overwrite or reorder typing.
+    const setup = extractFunctionBody(src, 'setupFindBar');
+    const inputHandler = setup.slice(setup.indexOf("addEventListener('input'"), setup.indexOf("addEventListener('keydown'"));
+    expect(inputHandler).toContain('if (pendingFindRestore) pendingFindRestore = null;');
+    // ...and the restore itself refuses to touch a box that has text in it.
+    const input = restoreDom(makeInput('uncommitted'));
+    global.lastFindQuery = 'Checkbox';
+    global.pendingFindRestore = { value: 'Checkbox', selStart: 8, selEnd: 8 };
+    const restorePendingFind = eval('(' + extractFunctionBody(src, 'restorePendingFind') + ')');
+
+    restorePendingFind();
+
+    expect(input.value).toBe('uncommitted');
+    expect(global.pendingFindRestore).toBeNull();
+  });
+
+  test('a pending restore from an older query is dropped', () => {
+    const input = restoreDom(makeInput(''));
+    global.lastFindQuery = 'something else';
+    global.pendingFindRestore = { value: 'adm', selStart: 3, selEnd: 3 };
+    const restorePendingFind = eval('(' + extractFunctionBody(src, 'restorePendingFind') + ')');
+
+    restorePendingFind();
+
+    expect(input.value).toBe('');
   });
 });
 
