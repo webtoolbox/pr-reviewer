@@ -1915,11 +1915,6 @@ function createWindow(options = {}) {
     }
   });
 
-  // Relay find-in-page match results to the renderer so it can update the counter.
-  win.webContents.on('found-in-page', (event, result) => {
-    win.webContents.send('find-result', result);
-  });
-
   win.on('closed', () => {
     windows.delete(windowId);
   });
@@ -1982,18 +1977,6 @@ ipcMain.handle('copy-text', (event, text) => {
     log('ERROR', '[copy-text] Failed to write clipboard:', err.message);
     return false;
   }
-});
-
-// Find-in-page: search across the rendered diff using Electron's built-in
-// find engine (same one the browser uses). Results are relayed back via the
-// 'found-in-page' event wired up in createWindow().
-ipcMain.handle('find-in-page', (event, { text, options }) => {
-  event.sender.findInPage(text, options || {});
-  return true;
-});
-ipcMain.handle('stop-find-in-page', (event, { action }) => {
-  event.sender.stopFindInPage(action || 'clearSelection');
-  return true;
 });
 
 ipcMain.handle('open-file', async (event) => {

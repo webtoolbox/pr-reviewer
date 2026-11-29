@@ -3660,161 +3660,143 @@ async function runTests() {
     contribStale.text === contribStage2.text && !contribStale.text.includes('someone-else'),
     contribStale.text);
 
-  // ===================== FIND-IN-PAGE (Cmd+F) =====================
-  global.__findCalls = [];
-  global.__findStops = 0;
-  global.__findLastStop = null;
+  // ===================== FIND IN THE DIFF (Cmd+F) =====================
+  // The find bar searches the rendered diff and paints the matches with the CSS
+  // Custom Highlight API — the same model as the file viewer's find bar.
+  // Electron's findInPage is gone: it counted the text sitting in the find box
+  // itself as a match and stopped stepping once the box was emptied for a search.
 
-  // Bridges exist
-  const findBridgesExist = await mainWindow.webContents.executeJavaScript(`
-    typeof window.electronAPI.findInPage === 'function' &&
-    typeof window.electronAPI.stopFindInPage === 'function' &&
-    typeof window.electronAPI.onFindResult === 'function' &&
-    typeof window.electronAPI.onOpenFind === 'function'
+  const findBridgeGone = await mainWindow.webContents.executeJavaScript(`
+    typeof window.electronAPI.onOpenFind === 'function' &&
+    typeof window.electronAPI.findInPage === 'undefined' &&
+    typeof window.electronAPI.stopFindInPage === 'undefined'
   `);
-  assert('Find bridges exposed by preload', findBridgesExist === true);
+  assert('Find bar searches the diff itself (no Electron findInPage)', findBridgeGone === true);
+
+  // A diff with a known word count, so "how many matches" has one right answer.
+  const findDiff = [
+    'diff --git a/find-me.js b/find-me.js',
+    'index 1111111..2222222 100644',
+    '--- a/find-me.js',
+    '+++ b/find-me.js',
+    '@@ -1,4 +1,4 @@',
+    '-const findmeNeedleOne = 1;',
+    '+const findmeNeedleOne = 2;',
+    ' const findmeNeedleThree = 3;',
+    ' const untouched = 4;'
+  ].join('\n');
+  await mainWindow.webContents.executeJavaScript(`loadDiff(${JSON.stringify(findDiff)})`);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  const findCodeCells = await mainWindow.webContents.executeJavaScript(`
+    document.querySelectorAll('#diff-container span.d2h-code-line-ctn').length
+  `);
+  assert('Find diff rendered for the search', findCodeCells > 0, `cells=${findCodeCells}`);
+
+  const findState = async () => JSON.parse(await mainWindow.webContents.executeJavaScript(`JSON.stringify({
+    bar: document.getElementById('find-bar').style.display,
+    box: document.getElementById('find-input').value,
+    count: document.getElementById('find-count').textContent.trim(),
+    noMatch: document.getElementById('find-count').classList.contains('no-match'),
+    marks: CSS.highlights.has('diff-find') ? CSS.highlights.get('diff-find').size : 0,
+    active: CSS.highlights.has('diff-find-active') ? CSS.highlights.get('diff-find-active').size : 0
+  })`));
 
   // Find bar hidden by default
-  const findBarHiddenByDefault = await mainWindow.webContents.executeJavaScript(`
-    document.getElementById('find-bar').style.display === 'none'
-  `);
-  assert('Find bar hidden by default', findBarHiddenByDefault === true);
+  let find = await findState();
+  assert('Find bar hidden by default', find.bar === 'none', `bar=${find.bar}`);
 
   // Cmd+F opens the find bar
   await mainWindow.webContents.executeJavaScript(`
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true }));
   `);
-  const findBarOpened = await mainWindow.webContents.executeJavaScript(`
-    document.getElementById('find-bar').style.display === 'block'
-  `);
-  assert('Cmd+F opens find bar', findBarOpened === true);
+  find = await findState();
+  assert('Cmd+F opens find bar', find.bar === 'block', `bar=${find.bar}`);
 
-  global.__findCalls = [];
   // Typing searches after a short pause (debounced), so matches appear while the
   // reviewer is still in the box — but not once per keystroke.
   await mainWindow.webContents.executeJavaScript(`
     (() => {
       const input = document.getElementById('find-input');
-      input.value = 'old';
+      input.value = 'findmeNeedle';
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()
   `);
   await new Promise(resolve => setTimeout(resolve, 120));
-  assert('Typing waits for the pause before searching', global.__findCalls.length === 0, `calls=${global.__findCalls.length}`);
-  const findCountWhileTyping = await mainWindow.webContents.executeJavaScript(`document.getElementById('find-count').textContent`);
-  assert('Counter stays 0/0 while typing', findCountWhileTyping === '0/0', `count="${findCountWhileTyping}"`);
+  find = await findState();
+  assert('Typing waits for the pause before searching', find.count === '0/0' && find.marks === 0, `count=${find.count} marks=${find.marks}`);
 
   await new Promise(resolve => setTimeout(resolve, 400));
-  const typedSearchCall = global.__findCalls[global.__findCalls.length - 1];
-  assert('Typing searches after the pause', global.__findCalls.length === 1 && typedSearchCall && typedSearchCall.text === 'old', `calls=${global.__findCalls.length} text=${typedSearchCall && typedSearchCall.text}`);
-  // Fresh search: findNext must be left unset. Electron 37 keeps the yellow
-  // match marks after stopFindInPage('clearSelection') when findNext was
-  // explicitly sent as false, so closing the pane left highlights behind.
-  assert('A typed search runs from the top', typedSearchCall && typedSearchCall.options && typedSearchCall.options.findNext === undefined && typedSearchCall.options.forward === true, `options=${typedSearchCall && JSON.stringify(typedSearchCall.options)}`);
-  const boxAfterTypedSearch = await mainWindow.webContents.executeJavaScript(`document.getElementById('find-input').value`);
-  assert('The query is back in the box after the search', boxAfterTypedSearch === 'old', `value="${boxAfterTypedSearch}"`);
+  find = await findState();
+  assert('Typing searches the diff after the pause', find.count === '1/3', `count=${find.count}`);
+  assert('Every match is highlighted, the first one active', find.marks === 3 && find.active === 1, `marks=${find.marks} active=${find.active}`);
+  assert('The box keeps the query text', find.box === 'findmeNeedle', `value="${find.box}"`);
+  // The query text sitting in the box is NOT a match. With Electron's engine the
+  // same search reported 4 (the box text) and could not step past the first.
+  assert('The find box text is not counted as a match', find.count === '1/3', `count=${find.count}`);
 
-  // A second burst of typing replaces the first — one search, with the last text
+  // Enter and Shift+Enter step through the matches and wrap around.
+  const pressFindEnter = (shift) => mainWindow.webContents.executeJavaScript(`
+    document.getElementById('find-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: ${!!shift}, bubbles: true }));
+  `);
+  await pressFindEnter(false);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  find = await findState();
+  assert('Enter steps to the next match', find.count === '2/3', `count=${find.count}`);
+  await pressFindEnter(false);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  find = await findState();
+  assert('Enter keeps stepping forward', find.count === '3/3', `count=${find.count}`);
+  await pressFindEnter(false);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  find = await findState();
+  assert('Enter wraps back to the first match', find.count === '1/3', `count=${find.count}`);
+  await pressFindEnter(true);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  find = await findState();
+  assert('Shift+Enter steps back (wrapping to the last match)', find.count === '3/3', `count=${find.count}`);
+
+  // The arrow buttons do the same.
+  await mainWindow.webContents.executeJavaScript(`document.getElementById('find-prev').click()`);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  find = await findState();
+  assert('Find previous button steps back', find.count === '2/3', `count=${find.count}`);
+  await mainWindow.webContents.executeJavaScript(`document.getElementById('find-next').click()`);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  find = await findState();
+  assert('Find next button steps forward', find.count === '3/3', `count=${find.count}`);
+
+  // The Aa toggle re-runs the search case-sensitively.
   await mainWindow.webContents.executeJavaScript(`
     (() => {
+      document.getElementById('find-case').click();
       const input = document.getElementById('find-input');
-      input.value = 'older';
+      input.value = 'findmeneedle';
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()
   `);
-  await new Promise(resolve => setTimeout(resolve, 120));
+  await new Promise(resolve => setTimeout(resolve, 500));
+  find = await findState();
+  assert('Match-case toggle makes the search case-sensitive', find.count === '0/0' && find.noMatch === true, `count=${find.count} noMatch=${find.noMatch}`);
+  assert('A query with no matches leaves no highlights', find.marks === 0, `marks=${find.marks}`);
+
+  // Esc closes the find bar and takes the highlights with it.
+  await mainWindow.webContents.executeJavaScript(`
+    document.getElementById('find-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  `);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  find = await findState();
+  assert('Esc closes find bar', find.bar === 'none', `bar=${find.bar}`);
+  assert('Esc clears the highlights and the counter', find.marks === 0 && find.active === 0 && find.count === '0/0', `marks=${find.marks} active=${find.active} count=${find.count}`);
+  // The Aa toggle is left as it was found, so later tests see a clean bar.
   await mainWindow.webContents.executeJavaScript(`
     (() => {
       const input = document.getElementById('find-input');
-      input.value = 'older still';
+      document.getElementById('find-case').click();
+      input.value = '';
       input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
     })()
   `);
-  await new Promise(resolve => setTimeout(resolve, 400));
-  const burstCall = global.__findCalls[global.__findCalls.length - 1];
-  assert('A burst of typing searches once, with the text it settled on', global.__findCalls.length === 2 && burstCall.text === 'older still', `calls=${global.__findCalls.length} text=${burstCall && burstCall.text}`);
-
-  // Enter before the pause elapses searches straight away and cancels the pending one
-  await mainWindow.webContents.executeJavaScript(`
-    (() => {
-      const input = document.getElementById('find-input');
-      input.value = 'newquery';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    })()
-  `);
-  await new Promise(resolve => setTimeout(resolve, 400));
-  const immediateCall = global.__findCalls[global.__findCalls.length - 1];
-  assert('Enter searches immediately without waiting for the pause', global.__findCalls.length === 3 && immediateCall.text === 'newquery', `calls=${global.__findCalls.length} text=${immediateCall && immediateCall.text}`);
-  assert('Enter cancels the pending typing search', immediateCall.options && immediateCall.options.findNext === undefined, `options=${immediateCall && JSON.stringify(immediateCall.options)}`);
-
-  // Simulate a find result and check the counter updates
-  await mainWindow.webContents.send('find-result', { activeMatchOrdinal: 2, matches: 14 });
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const findCountText = await mainWindow.webContents.executeJavaScript(`
-    document.getElementById('find-count').textContent
-  `);
-  assert('Find counter shows active/total', findCountText === '2/14', `count="${findCountText}"`);
-
-  // Enter navigates to next match (findNext + forward)
-  await mainWindow.webContents.executeJavaScript(`
-    (() => {
-      const input = document.getElementById('find-input');
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    })()
-  `);
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const enterCall = global.__findCalls[global.__findCalls.length - 1];
-  assert('Enter finds next match', enterCall && enterCall.options && enterCall.options.findNext === true && enterCall.options.forward === true);
-
-  // Shift+Enter navigates to previous match (findNext + backward)
-  await mainWindow.webContents.executeJavaScript(`
-    (() => {
-      const input = document.getElementById('find-input');
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }));
-    })()
-  `);
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const shiftEnterCall = global.__findCalls[global.__findCalls.length - 1];
-  assert('Shift+Enter finds previous match', shiftEnterCall && shiftEnterCall.options && shiftEnterCall.options.findNext === true && shiftEnterCall.options.forward === false);
-
-  // Match-case toggle triggers a re-search with matchCase
-  await mainWindow.webContents.executeJavaScript(`
-    document.getElementById('find-case').click();
-  `);
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const caseCall = global.__findCalls[global.__findCalls.length - 1];
-  assert('Match-case toggle re-searches with matchCase', caseCall && caseCall.options && caseCall.options.matchCase === true);
-
-  // Zero matches shows 0/0 and no-match styling
-  await mainWindow.webContents.send('find-result', { activeMatchOrdinal: 0, matches: 0 });
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const findCountZero = await mainWindow.webContents.executeJavaScript(`
-    document.getElementById('find-count').textContent
-  `);
-  const findNoMatchStyling = await mainWindow.webContents.executeJavaScript(`
-    document.getElementById('find-count').classList.contains('no-match')
-  `);
-  assert('Zero matches shows 0/0', findCountZero === '0/0', `count="${findCountZero}"`);
-  assert('Zero matches shows no-match styling', findNoMatchStyling === true);
-
-  // Esc closes the find bar and stops the search
-  await mainWindow.webContents.executeJavaScript(`
-    (() => {
-      const input = document.getElementById('find-input');
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    })()
-  `);
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const findBarClosed = await mainWindow.webContents.executeJavaScript(`
-    document.getElementById('find-bar').style.display === 'none'
-  `);
-  const findStopCalled = global.__findStops;
-  assert('Esc closes find bar', findBarClosed === true);
-  assert('Esc stops find-in-page', findStopCalled >= 1, `stops=${findStopCalled}`);
-  // 'clearSelection' is the action that makes Chromium drop the match marks;
-  // any other action would leave highlights on screen after the pane is gone.
-  assert('Esc stops find with clearSelection (drops highlights)', global.__findLastStop === 'clearSelection', `action=${global.__findLastStop}`);
 
   // Shortcuts dialog lists Cmd+F
   const shortcutHasFind = await mainWindow.webContents.executeJavaScript(`
@@ -3822,63 +3804,38 @@ async function runTests() {
   `);
   assert('Shortcuts dialog lists Cmd+F', shortcutHasFind === true);
 
-  // The search box text must not be left cleared by runFind — the query is
-  // cleared only briefly (before the async findInPage) and restored when the
-  // find-result event comes back, so the box keeps showing the query text.
+  // Enter searches straight away, and the box keeps the text it searched for —
+  // nothing empties it any more.
   await mainWindow.webContents.executeJavaScript(`
     (() => {
       const input = document.getElementById('find-input');
-      input.value = 'paddedMonth';
+      input.value = 'findmeNeedle';
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    })()
-  `);
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const findInputValueRestored = await mainWindow.webContents.executeJavaScript(`
-    document.getElementById('find-input').value
-  `);
-  assert('Find input value restored after search', findInputValueRestored === 'paddedMonth', `value="${findInputValueRestored}"`);
-  // Bug 1 regression: the find box's own text must not be counted as a match.
-  // Verify runFind clears the input value BEFORE findInPage runs (so the async
-  // search engine never sees the query text sitting in the box). Static order
-  // assertion on renderer.js: the clear must precede the findInPage call.
-  const bug1SourceOrder = await mainWindow.webContents.executeJavaScript(`
-    (() => {
-      const src = runFind.toString();
-      const clearIdx = src.indexOf("input.value = ''");
-      const callIdx = src.indexOf('findInPage(');
-      return (clearIdx !== -1 && callIdx !== -1 && clearIdx < callIdx) ? 'ok' : 'bad';
-    })()
-  `);
-  assert('Find box text cleared before findInPage (no self-match)', bug1SourceOrder === 'ok', `order=${bug1SourceOrder}`);
-  // Type a fresh query and press Enter to exercise the full runFind path.
-  await mainWindow.webContents.executeJavaScript(`
-    (() => {
-      const input = document.getElementById('find-input');
-      document.getElementById('find-bar').style.display = 'block';
-      input.value = 'Checkbox';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      return true;
     })()
   `);
   await new Promise(resolve => setTimeout(resolve, 300));
-  // The value must be restored after the async result comes back.
-  const selfMatchRestored = await mainWindow.webContents.executeJavaScript(`
-    document.getElementById('find-input').value
-  `);
-  assert('Find box text restored after async result', selfMatchRestored === 'Checkbox', `value="${selfMatchRestored}"`);
-  // Close find bar to restore clean state for later tests.
+  find = await findState();
+  assert('The box keeps the query text it searched for', find.box === 'findmeNeedle', `value="${find.box}"`);
+  assert('Enter searches immediately, without waiting for the pause', find.count === '1/3', `count=${find.count}`);
   await mainWindow.webContents.executeJavaScript(`
     document.getElementById('find-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   `);
+  await new Promise(resolve => setTimeout(resolve, 150));
+
+  // Reopening the bar brings the last query back and searches it again.
+  await mainWindow.webContents.executeJavaScript(`
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true }));
+  `);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  find = await findState();
+  assert('Reopening the bar restores the query and re-searches it', find.bar === 'block' && find.box === 'findmeNeedle' && find.count === '1/3', `bar=${find.bar} box=${find.box} count=${find.count}`);
 
   // Bug 2 regression: opening the find bar twice (menu accelerator + keydown
   // both fire on macOS) must not clear the input or steal the caret. The second
   // open is a no-op while the bar is already visible.
   await mainWindow.webContents.executeJavaScript(`
     (() => {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true }));
       const input = document.getElementById('find-input');
       input.value = 'uncommitted';
       input.setSelectionRange(5, 5);
@@ -4597,10 +4554,10 @@ async function runTests() {
     JSON.stringify(hiddenPathFiltered) === JSON.stringify([]),
     JSON.stringify(hiddenPathFiltered));
 
-  // ── Cmd+F: a search must leave the caret in the find box ────────────────
-  // Chromium moves the focus to the page body while it selects a match, which
-  // used to make every keystroke after the first search land on the page: the
-  // box looked frozen and nothing was searched.
+  // ── Cmd+F: a search never disturbs the caret ────────────────────────────
+  // The renderer searches the diff itself, so nothing moves the focus while a
+  // search runs. Electron's engine used to blur the box while it selected a
+  // match, which made every keystroke after the first search land on the page.
   // Focus emulation is needed because document.activeElement is ignored in a
   // window that is not focused (the test window is hidden).
   const dbg = mainWindow.webContents.debugger;
@@ -4614,57 +4571,45 @@ async function runTests() {
   }
 
   const findFocus = await mainWindow.webContents.executeJavaScript(`
-    (() => {
+    (async () => {
+      const diff = [
+        'diff --git a/focus-probe.js b/focus-probe.js',
+        'index 1111111..2222222 100644',
+        '--- a/focus-probe.js',
+        '+++ b/focus-probe.js',
+        '@@ -1,3 +1,3 @@',
+        '-const focusNeedle = 1;',
+        '+const focusNeedle = 2;',
+        ' const focusNeedleAgain = 3;'
+      ].join('\\n');
+      loadDiff(diff);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+
       openFindBar();
       const input = document.getElementById('find-input');
       input.focus();
-      input.value = 'alpha';
+      input.value = 'focusNeedle';
       const startedInBox = document.activeElement === input;
 
-      // this is what Chromium does when the search selects a match
-      input.blur();
-      const blurredTo = document.activeElement === document.body ? 'body' : (document.activeElement || {}).id;
-
-      findSearchUntil = Date.now() + 3000;
-      updateFindCount({ matches: 4, activeMatchOrdinal: 2 });
-      const restored = document.activeElement === input;
+      runFind('restart');
+      const stillInBox = document.activeElement === input;
       const countText = document.getElementById('find-count').textContent;
+      const marked = CSS.highlights.has('diff-find') ? CSS.highlights.get('diff-find').size : 0;
+      const activeMarks = CSS.highlights.has('diff-find-active') ? CSS.highlights.get('diff-find-active').size : 0;
 
-      // a reviewer who moved into a text field keeps the caret there
-      // (the review textarea can be 0x0 in this fixture, and focus() needs a box)
-      const probe = document.createElement('input');
-      probe.id = 'focus-probe';
-      probe.type = 'text';
-      document.body.appendChild(probe);
-      probe.focus();
-      const focusMovedToProbe = document.activeElement === probe;
-      findSearchUntil = Date.now() + 3000;
-      updateFindCount({ matches: 4, activeMatchOrdinal: 2 });
-      const keptInField = document.activeElement === probe;
-
-      // a stale result (outside any live search) must not pull the caret either
-      findSearchUntil = 0;
-      closeFindBar();
-      updateFindCount({ matches: 4, activeMatchOrdinal: 2 });
-      const keptAfterStale = document.activeElement === probe;
-      probe.remove();
-
-      const barHidden = document.getElementById('find-bar').style.display === 'none';
       input.value = '';
-      return { startedInBox, blurredTo, restored, countText, focusMovedToProbe, keptInField, keptAfterStale, barHidden };
+      closeFindBar();
+      return { startedInBox, stillInBox, countText, marked, activeMarks };
     })()
   `);
 
   assert('Find: the box holds the caret when the bar opens',
     findFocus.startedInBox === true, JSON.stringify(findFocus));
-  assert('Find: a search that would blur the box gets the caret back',
-    findFocus.restored === true && findFocus.blurredTo === 'body', JSON.stringify(findFocus));
-  assert('Find: the match count still updates after the refocus',
-    findFocus.countText === '2/4', findFocus.countText);
-  assert('Find: a result never steals the caret from the field the reviewer is typing in',
-    findFocus.focusMovedToProbe === true && findFocus.keptInField === true, JSON.stringify(findFocus));
-  assert('Find: a stale result cannot pull the caret into a closed find bar',
-    findFocus.keptAfterStale === true && findFocus.barHidden === true, JSON.stringify(findFocus));
+  assert('Find: a search runs without disturbing the caret',
+    findFocus.stillInBox === true, JSON.stringify(findFocus));
+  assert('Find: the search reports and paints its matches',
+    findFocus.countText === '1/3' && findFocus.marked === 3 && findFocus.activeMarks === 1,
+    JSON.stringify(findFocus));
 
   if (dbgAttached) { try { dbg.detach(); } catch (err) { /* already gone */ } }
 
@@ -5013,27 +4958,6 @@ ipcMain.handle('get-pr-info', async (event, { prNumber, repo } = {}) => ({
 ipcMain.handle('expand-diff-context', async (event, { repoPath, filePath, contextLines, baseSha, headSha }) => {
   // Mock: return a simple diff with expanded context
   return { content: `diff --git a/${filePath} b/${filePath}\nindex 123..456 100644\n--- a/${filePath}\n+++ b/${filePath}\n@@ -1,5 +1,5 @@\n line1\n line2\n-old\n+new\n line4\n line5\n` };
-});
-
-// Mock find-in-page so tests can assert what the renderer sends, without a real search.
-// Sends a find-result back (as Electron does) so the renderer's pending-restore
-// path is exercised end to end.
-global.__findCalls = [];
-ipcMain.handle('find-in-page', (event, { text, options }) => {
-  global.__findCalls.push({ text, options });
-  if (mainWindow) {
-    setImmediate(() => {
-      mainWindow.webContents.send('find-result', { activeMatchOrdinal: 0, matches: 0 });
-    });
-  }
-  return true;
-});
-global.__findStops = 0;
-global.__findLastStop = null;
-ipcMain.handle('stop-find-in-page', (event, { action }) => {
-  global.__findStops += 1;
-  global.__findLastStop = action;
-  return true;
 });
 
 // Capture what saveAgentRules sends so tests can assert type/existingRule pass-through

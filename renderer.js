@@ -3190,9 +3190,14 @@ function selectedText() {
   }
 }
 
-// ===================== FIND-IN-PAGE (Cmd+F) =====================
-// Searches across every diff currently rendered on screen using Electron's
-// built-in find engine. Highlights each match and reports back match counts.
+// ===================== FIND IN THE DIFF (Cmd+F) =====================
+// The matches are found and highlighted here rather than with Electron's
+// findInPage. The built-in engine counts the text sitting in the find box itself
+// as a match (8 matches on a page with 8, 9 with the box holding the query) and
+// stops stepping to the next match as soon as the box is emptied for a search —
+// which is what the box had to do to hide that phantom match. Owning the match
+// list makes the count, the ordering and the scrolling exact instead. The file
+// viewer's find bar works the same way.
 
 let findMatchCase = false;
 let lastFindQuery = '';
@@ -3201,26 +3206,104 @@ let lastFindQuery = '';
 // search from the top, while an Enter after a search has run advances to the
 // next/previous match.
 let findStarted = false;
+// Ranges of the matches for the query in the box, in document order, and the
+// index of the active one. A re-render detaches the text nodes they point at,
+// so rerunActiveFind collects them again after the diff is redrawn.
+let findMatches = [];
+let findIndex = -1;
 
-// Deadline until which a search we started is still settling. Chromium moves
-// the focus OUT of the find box when a search selects a match in the page (the
-// matched text takes the selection), so every keystroke after the first search
-// went to the page body — the box looked frozen and nothing was searched. It
-// only happens when the query HAS matches, which is why an empty result looked
-// fine. The blur lands a moment before the result arrives, so the caret is put
-// back when the result comes in, and once more just after in case they race.
-let findSearchUntil = 0;
+// A diff can be long; stop collecting at some point rather than building a
+// hundred-thousand-entry range list for a one-letter query.
+const FIND_MATCH_LIMIT = 5000;
 
-function refocusFindInputIfBlurred() {
-  if (Date.now() > findSearchUntil) return;
-  const bar = document.getElementById('find-bar');
+// Only the code cells are searched: the line-number gutters, the comment
+// buttons, the file headers and the app's own chrome are not diff text. The
+// class is the code cell in both unified and split mode, and split renders one
+// per side — so a line that changed can match twice, exactly as it reads on
+// screen.
+function findSearchRoots() {
+  return document.querySelectorAll('#diff-container span.d2h-code-line-ctn');
+}
+
+function collectFindMatches(query) {
+  const ranges = [];
+  if (!query) return ranges;
+  const needle = findMatchCase ? query : query.toLowerCase();
+  for (const root of findSearchRoots()) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    let node;
+    while ((node = walker.nextNode())) {
+      const text = node.nodeValue || '';
+      if (!text) continue;
+      const haystack = findMatchCase ? text : text.toLowerCase();
+      let at = haystack.indexOf(needle);
+      while (at !== -1) {
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + needle.length);
+        ranges.push(range);
+        if (ranges.length >= FIND_MATCH_LIMIT) return ranges;
+        at = haystack.indexOf(needle, at + Math.max(1, needle.length));
+      }
+    }
+  }
+  return ranges;
+}
+
+// Painted with the browser's own highlight API: the marks follow the text while
+// scrolling and disappear the moment they are unregistered.
+function paintFindMatches() {
+  if (!(window.CSS && CSS.highlights)) return;
+  CSS.highlights.delete('diff-find');
+  CSS.highlights.delete('diff-find-active');
+  if (findMatches.length) CSS.highlights.set('diff-find', new Highlight(...findMatches));
+  const active = findMatches[findIndex];
+  if (active) CSS.highlights.set('diff-find-active', new Highlight(active));
+}
+
+function clearFindMatches() {
+  findMatches = [];
+  findIndex = -1;
+  paintFindMatches();
+}
+
+function updateFindCount() {
+  const count = document.getElementById('find-count');
   const input = document.getElementById('find-input');
-  if (!bar || !input || bar.style.display === 'none') return;
-  const active = document.activeElement;
-  // Only when the focus went nowhere. Never pull the caret out of a field the
-  // reviewer moved to on purpose (comment box, review body, AI chat input).
-  if (active && active !== document.body && active !== document.documentElement) return;
-  try { input.focus(); } catch (e) { /* focus is best-effort */ }
+  const query = input ? input.value : '';
+  const total = findMatches.length;
+  if (count) {
+    count.textContent = total ? `${findIndex + 1}/${total}` : '0/0';
+    // "No matches" is only a finding once a query is in the box.
+    count.classList.toggle('no-match', !!query && total === 0);
+  }
+  if (input) input.classList.toggle('no-match', !!query && total === 0);
+  const caseBtn = document.getElementById('find-case');
+  if (caseBtn) caseBtn.classList.toggle('active', findMatchCase);
+}
+
+// Bring the active match into view. The diff usually scrolls in the window, but
+// a scrollable ancestor wins when the layout puts it in one (#diff-container
+// with the file sidebar open).
+function scrollToActiveFindMatch() {
+  const range = findMatches[findIndex];
+  if (!range || !range.startContainer) return;
+  const rect = range.getBoundingClientRect();
+  const barHeight = 52 + 46; // fixed review bar + the find bar under it
+  let node = range.startContainer.parentElement;
+  while (node && node !== document.body && node !== document.documentElement) {
+    const overflowY = getComputedStyle(node).overflowY;
+    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 4) {
+      const box = node.getBoundingClientRect();
+      if (rect.top < box.top + 8 || rect.bottom > box.bottom - 8) {
+        node.scrollTop += rect.top - box.top - 80;
+      }
+      return;
+    }
+    node = node.parentElement;
+  }
+  if (rect.top >= barHeight + 8 && rect.bottom <= window.innerHeight - 8) return;
+  window.scrollBy({ top: rect.top - barHeight - 60, behavior: 'smooth' });
 }
 
 function openFindBar() {
@@ -3231,13 +3314,11 @@ function openFindBar() {
   bar.style.display = 'block';
   if (!wasHidden) {
     // The bar is already open — this is a second Cmd+F (on macOS the menu
-    // accelerator AND the page keydown handler can both fire). Do NOT refocus
-    // unconditionally, clear, or re-run the search: doing so resets the caret
-    // and swallows what the user is typing. Only take the caret back when it
-    // is somewhere else (a search moved it to the page body, or the reviewer
+    // accelerator AND the page keydown handler can both fire). Do NOT clear or
+    // re-run the search: doing so resets the caret and swallows what the user is
+    // typing. Only take the caret back when it is somewhere else (the reviewer
     // clicked into the diff), so Cmd+F always leaves the box typeable.
     if (document.activeElement !== input) {
-      findSearchUntil = Date.now() + 3000;
       try { input.focus(); } catch (e) { /* focus is best-effort */ }
     }
     return;
@@ -3263,110 +3344,50 @@ function closeFindBar() {
   if (count) { count.textContent = '0/0'; count.classList.remove('no-match'); }
   if (bar) bar.style.display = 'none';
   findStarted = false;
-  if (window.electronAPI && window.electronAPI.stopFindInPage) {
-    window.electronAPI.stopFindInPage('clearSelection');
-  }
+  clearFindMatches();
 }
 
-// direction: 'restart' (from top), 'next' (Enter/▼), 'prev' (Shift+Enter/▲)
-// While a search is in flight, the input value is cleared so Electron's async
-// find engine never counts the query text sitting in the box itself as a match.
-// The value is restored when the 'find-result' event arrives (or after a short
-// safety timeout), so the user always sees their query in the box.
-let pendingFindRestore = null;
-
+// direction: 'restart' (from the top), 'next' (Enter/▼), 'prev' (Shift+Enter/▲)
 function runFind(direction) {
   const input = document.getElementById('find-input');
-  if (!input || !window.electronAPI || !window.electronAPI.findInPage) return;
-  const text = input.value;
-  lastFindQuery = text;
-  const count = document.getElementById('find-count');
-  if (count) count.textContent = '0/0';
-  if (!text) {
+  if (!input) return;
+  const query = input.value;
+  lastFindQuery = query;
+  if (!query) {
+    // Nothing to look for: drop the marks and the counter.
     findStarted = false;
-    pendingFindRestore = null;
-    if (window.electronAPI.stopFindInPage) window.electronAPI.stopFindInPage('clearSelection');
+    clearFindMatches();
+    updateFindCount();
     return;
   }
-  const options = { matchCase: findMatchCase };
-  if (direction === 'next') {
-    options.forward = true;
-    options.findNext = true;
-  } else if (direction === 'prev') {
-    options.forward = false;
-    options.findNext = true;
+  // 'restart' collects from the top. next/prev step through what is already
+  // collected; an empty list means the query changed under us, so collect.
+  if (direction === 'restart' || !findMatches.length) {
+    findMatches = collectFindMatches(query);
+    findIndex = findMatches.length ? 0 : -1;
+  } else if (direction === 'next') {
+    findIndex = (findIndex + 1) % findMatches.length;
   } else {
-    // First request of a search. Do NOT set findNext to false explicitly —
-    // Electron 37 then refuses to clear the match highlights when
-    // stopFindInPage('clearSelection') runs (closing the pane leaves the
-    // yellow marks behind). Omitting the key is the same default and clears.
-    options.forward = true;
+    findIndex = (findIndex - 1 + findMatches.length) % findMatches.length;
   }
   findStarted = true;
-  // The search is about to move the focus to the page body when it selects a
-  // match (see refocusFindInputIfBlurred) — keep the door open for a refocus
-  // until the result has landed.
-  findSearchUntil = Date.now() + 3000;
-  // Clear the box value before the (async) findInPage call so the search
-  // engine does not match the query text sitting in the box itself. The value
-  // is restored when the match-count event comes back, not synchronously —
-  // Chromium's findInPage snapshots the DOM asynchronously, so restoring here
-  // would put the text back before the search actually ran.
-  const selStart = input.selectionStart;
-  const selEnd = input.selectionEnd;
-  pendingFindRestore = { value: text, selStart, selEnd };
-  input.value = '';
-  window.electronAPI.findInPage(text, options);
-  // Safety net: if the find-result event never arrives (IPC hiccup), restore
-  // the query text after a short delay so the box isn't left empty.
-  setTimeout(() => { restorePendingFind(); }, 1500);
+  paintFindMatches();
+  updateFindCount();
+  scrollToActiveFindMatch();
 }
 
-// Put back the query text that runFind cleared out of the box while the search
-// ran. Called from the find-result handler and the safety-net timer; it only
-// ever fills an EMPTY box, so it can never overwrite or reorder what the
-// reviewer is typing (the input handler drops the pending copy as soon as they
-// type).
-function restorePendingFind() {
-  if (!pendingFindRestore) return;
-  const input = document.getElementById('find-input');
-  if (!input) { pendingFindRestore = null; return; }
-  const { value, selStart, selEnd } = pendingFindRestore;
-  pendingFindRestore = null;
-  // Only when the box still belongs to the search that cleared it.
-  if (lastFindQuery !== value) return;
-  if (input.value !== '') return;
-  input.value = value;
-  try { input.setSelectionRange(selStart, selEnd); } catch {}
-}
-
-function updateFindCount(result) {
-  // The async search has completed and produced a match count — restore the
-  // query text we cleared out of the box before the search ran.
-  restorePendingFind();
-  // Chromium blurred the box while selecting the match; put the caret back so
-  // the next keystroke reaches the box instead of the page body.
-  refocusFindInputIfBlurred();
-  setTimeout(refocusFindInputIfBlurred, 150);
-  const count = document.getElementById('find-count');
-  if (!count) return;
-  const total = result.matches;
-  const active = total > 0 ? result.activeMatchOrdinal : 0;
-  count.textContent = `${active}/${total}`;
-  const noMatch = total === 0;
-  count.classList.toggle('no-match', noMatch);
-  const input = document.getElementById('find-input');
-  if (input) input.classList.toggle('no-match', noMatch);
-  const caseBtn = document.getElementById('find-case');
-  if (caseBtn) caseBtn.classList.toggle('active', findMatchCase);
-}
-
-// Re-run the current search after the diff is re-rendered so highlights stay in sync.
+// Re-collect after the diff is re-rendered: the old ranges point at text nodes
+// that are no longer in the document, so the marks would just vanish.
 function rerunActiveFind() {
   const bar = document.getElementById('find-bar');
-  if (!bar || bar.style.display === 'none') return;
   const input = document.getElementById('find-input');
-  if (input && input.value) runFind('restart');
+  if (!bar || bar.style.display === 'none' || !input || !input.value) return;
+  const previous = findIndex;
+  findMatches = collectFindMatches(input.value);
+  findIndex = findMatches.length ? Math.min(Math.max(previous, 0), findMatches.length - 1) : -1;
+  findStarted = findMatches.length > 0;
+  paintFindMatches();
+  updateFindCount();
 }
 
 // Typing debounce: the search runs once the reviewer stops typing. 250ms covers
@@ -3406,20 +3427,13 @@ function setupFindBar() {
     // Typing searches after a short pause. Per-keystroke searching was tried
     // before and reverted (the diff can be ~1MB and every key started a search,
     // leaving stale highlights) — the debounce means ONE search per burst of
-    // typing. The counter clears at once so it never shows a count for text the
-    // reviewer has already replaced.
+    // typing. The collected matches and the counter are dropped at once so the
+    // box never shows a count for text the reviewer has already replaced.
     input.addEventListener('input', () => {
       findStarted = false;
-      // A search in flight emptied the box (see runFind). What the reviewer is
-      // typing now is what matters, so drop the search's own copy of the query
-      // — it must never overwrite or reorder their text.
-      if (pendingFindRestore) pendingFindRestore = null;
-      const count = document.getElementById('find-count');
-      if (count) { count.textContent = '0/0'; count.classList.remove('no-match'); }
+      clearFindMatches();
+      updateFindCount();
       input.classList.remove('no-match');
-      if (window.electronAPI && window.electronAPI.stopFindInPage) {
-        window.electronAPI.stopFindInPage('clearSelection');
-      }
       scheduleFindFromTyping();
     });
     input.addEventListener('keydown', (e) => {
@@ -3447,9 +3461,6 @@ function setupFindBar() {
     runFind('restart');
   });
   if (closeBtn) closeBtn.addEventListener('click', closeFindBar);
-  if (window.electronAPI && window.electronAPI.onFindResult) {
-    window.electronAPI.onFindResult(updateFindCount);
-  }
   if (window.electronAPI && window.electronAPI.onOpenFind) {
     window.electronAPI.onOpenFind(() => {
       // Same routing as the page-level Cmd+F handler.

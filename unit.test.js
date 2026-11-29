@@ -5614,116 +5614,6 @@ describe('Contributor refinement', () => {
 });
 
 
-describe('Find bar highlights clear when the pane closes', () => {
-  let src;
-
-  beforeAll(() => {
-    src = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
-  });
-
-  const savedKeys = ['document', 'window', 'findMatchCase', 'findStarted', 'lastFindQuery',
-                     'pendingFindRestore', 'restorePendingFind'];
-  let saved;
-
-  beforeEach(() => {
-    saved = {};
-    for (const k of savedKeys) saved[k] = global[k];
-  });
-
-  afterEach(() => {
-    for (const k of savedKeys) {
-      if (saved[k] === undefined) delete global[k];
-      else global[k] = saved[k];
-    }
-  });
-
-  function stubDom(stops) {
-    const el = () => ({
-      value: '', textContent: '', selectionStart: 0, selectionEnd: 0,
-      style: {}, classList: { add() {}, remove() {}, contains() { return false; } },
-      blur() {}, focus() {}, select() {}
-    });
-    const findInput = el(), findCount = el(), findBar = el();
-    global.document = {
-      getElementById: id => ({ 'find-input': findInput, 'find-count': findCount, 'find-bar': findBar }[id] || null)
-    };
-    global.window = {
-      electronAPI: {
-        findInPage: (t, o) => (global.__findCalls = global.__findCalls || []).push({ t, o }),
-        stopFindInPage: a => stops.push(a)
-      }
-    };
-    return { findInput, findCount, findBar };
-  }
-
-  test('restart search never sends findNext:false — it defeats stopFindInPage', () => {
-    // Electron 37 leaves the yellow match marks on screen after
-    // stopFindInPage('clearSelection') when findNext was explicitly sent as
-    // false (empty options, forward, matchCase or findNext:true all clear).
-    // Found via pixel counting: search -> 18,966 yellow px, close -> 0 after
-    // this fix, but 18,966 -> 18,966 with findNext:false.
-    const stops = [];
-    const dom = stubDom(stops);
-    global.findMatchCase = false;
-    global.findStarted = false;
-    global.lastFindQuery = 'search target';
-    global.pendingFindRestore = null;
-    global.restorePendingFind = () => {};
-    global.__findCalls = [];
-    const realSetTimeout = global.setTimeout;
-    global.setTimeout = () => 0; // keep the safety-net timer out of jest's run
-
-    try {
-      const runFind = eval('(' + extractFunctionBody(src, 'runFind') + ')');
-
-      dom.findInput.value = 'search target';
-      runFind('restart');
-      expect(global.__findCalls).toHaveLength(1);
-      expect(global.__findCalls[0].o.findNext).toBeUndefined();
-      expect(global.__findCalls[0].o.forward).toBe(true);
-
-      dom.findInput.value = 'search target';
-      runFind('next');
-      expect(global.__findCalls[1].o).toEqual(expect.objectContaining({ findNext: true, forward: true }));
-
-      dom.findInput.value = 'search target';
-      runFind('prev');
-      expect(global.__findCalls[2].o).toEqual(expect.objectContaining({ findNext: true, forward: false }));
-
-      // Empty box: the session is stopped, which is what clears the marks.
-      dom.findInput.value = '';
-      runFind('restart');
-      expect(stops).toContain('clearSelection');
-    } finally {
-      global.setTimeout = realSetTimeout;
-    }
-  });
-
-  test('closing the pane stops the find session so highlights disappear', () => {
-    const stops = [];
-    const { findBar, findInput, findCount } = stubDom(stops);
-    findBar.style.display = 'flex';
-    global.findStarted = true;
-    global.lastFindQuery = '';
-    global.pendingFindRestore = null;
-    // closeFindBar drops any search still waiting on the typing pause.
-    global.cancelScheduledFind = () => { global.__cancelled = (global.__cancelled || 0) + 1; };
-
-    const closeFindBar = eval('(' + extractFunctionBody(src, 'closeFindBar') + ')');
-    closeFindBar();
-
-    expect(stops).toContain('clearSelection');
-    expect(findBar.style.display).toBe('none');
-    expect(global.findStarted).toBe(false);
-    expect(global.__cancelled).toBe(1);
-  });
-
-  test('renderer source never asks Electron to find with findNext:false', () => {
-    expect(src).not.toMatch(/findNext\s*[:=]\s*false/);
-  });
-});
-
-
 describe('PR freshness and header prefetch', () => {
   let mainSource, rendererSource, preloadSource;
   beforeAll(() => {
@@ -6864,15 +6754,21 @@ describe('Repo write guard wiring (main process)', () => {
   });
 });
 
-// ── Find bar: a search must never leave the box unfocused ────────────────────
-// Chromium moves the focus out of the find box while it selects a match in the
-// page, so every keystroke after the first search landed on the page body: the
-// box looked frozen and nothing was searched. It only happens for a query that
-// HAS matches, which is why searching nonsense looked fine.
-describe('Find bar keeps the caret in the box after a search', () => {
+// ── Find bar: the box owns the search ────────────────────────────────────────
+// Matches are collected from the rendered diff and painted with CSS.highlights,
+// the same model as the file viewer's find bar. Electron's findInPage is gone:
+// it counted the query text sitting in the find box itself as a match (which is
+// why the box used to be emptied mid-search) and it stopped stepping to the next
+// match as soon as that happened. Typing debounces into ONE search per pause.
+describe('Find bar searches the rendered diff', () => {
   const src = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
 
-  const savedKeys = ['document', 'window', 'findSearchUntil', 'refocusFindInputIfBlurred', 'findTypingTimer', 'runFind', 'lastFindQuery', 'pendingFindRestore', 'cancelScheduledFind', 'scheduleFindFromTyping'];
+  const savedKeys = ['document', 'window', 'CSS', 'Highlight', 'NodeFilter', 'getComputedStyle',
+                     'findMatchCase', 'findStarted', 'lastFindQuery', 'findMatches', 'findIndex',
+                     'findTypingTimer', 'runFind', 'collectFindMatches', 'paintFindMatches',
+                     'clearFindMatches', 'updateFindCount', 'scrollToActiveFindMatch',
+                     'findSearchRoots', 'cancelScheduledFind', 'scheduleFindFromTyping',
+                     'closeFindBar', 'openFindBar', 'FIND_MATCH_LIMIT'];
   let saved;
 
   beforeEach(() => {
@@ -6887,127 +6783,193 @@ describe('Find bar keeps the caret in the box after a search', () => {
     }
   });
 
-  // Minimal DOM: only the elements the find code touches, plus a body to blur to.
-  function stubDom({ activeElement, barDisplay = 'block' } = {}) {
-    const make = (id) => ({
+  // Minimal DOM: the find box, the counter, the case button and the code cells
+  // the collector walks (each cell is a root whose text nodes are plain objects).
+  function stubDom(codeLines, { barDisplay = 'block', query = '' } = {}) {
+    const el = (id) => ({
       id, value: '', textContent: '', selectionStart: 0, selectionEnd: 0,
-      style: { display: barDisplay }, focusCalls: 0, blurCalls: 0,
+      style: { display: barDisplay }, focusCalls: 0,
       classList: { add() {}, remove() {}, contains() { return false; }, toggle() {} },
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
       focus() { this.focusCalls++; dom.activeElement = this; },
-      blur() { this.blurCalls++; dom.activeElement = dom.body; }
+      blur() { dom.activeElement = dom.body; },
+      select() {}
     });
-    const dom = {
-      body: { id: 'body' }, documentElement: { id: 'html' },
-      activeElement: activeElement || null
-    };
-    dom.findInput = make('find-input');
-    dom.findCount = make('find-count');
-    dom.findBar = make('find-bar');
-    dom.activeElement = activeElement || dom.body;
+    const dom = { body: { id: 'body' }, documentElement: { id: 'html' } };
+    dom.findInput = el('find-input');
+    dom.findCount = el('find-count');
+    dom.findBar = el('find-bar');
+    dom.findCase = el('find-case');
+    dom.findInput.value = query;
+    dom.findBar.style.display = barDisplay;
+    dom.activeElement = dom.findInput;
+    const roots = codeLines.map((text) => ({ __texts: [{ nodeValue: text }] }));
     global.document = {
       body: dom.body,
       documentElement: dom.documentElement,
       get activeElement() { return dom.activeElement; },
-      getElementById: (id) => ({ 'find-input': dom.findInput, 'find-count': dom.findCount, 'find-bar': dom.findBar }[id] || null)
+      getElementById: (id) => ({
+        'find-input': dom.findInput, 'find-count': dom.findCount,
+        'find-bar': dom.findBar, 'find-case': dom.findCase
+      }[id] || null),
+      querySelectorAll: () => roots,
+      createTreeWalker: (root) => {
+        let i = 0;
+        return { nextNode: () => (i < root.__texts.length ? root.__texts[i++] : null) };
+      },
+      createRange: () => ({
+        startContainer: null,
+        setStart() {}, setEnd() {},
+        getBoundingClientRect: () => ({ top: 10, bottom: 20 })
+      })
     };
+    // The highlight registry and the Highlight constructor are the two browser
+    // APIs the painter needs.
+    const registry = new Map();
+    global.Highlight = function (...ranges) { this.ranges = ranges; this.size = ranges.length; };
+    global.CSS = { highlights: registry };
+    global.window = { CSS: global.CSS, innerHeight: 800, scrollBy() {} };
+    global.NodeFilter = { SHOW_TEXT: 4 };
+    global.getComputedStyle = () => ({ overflowY: 'visible' });
+    dom.registry = registry;
     return dom;
   }
 
-  // The real helper, extracted from the source, so these tests exercise the
-  // DOM reads (activeElement / bar visibility) rather than a stand-in.
-  function loadRefocusHelper() {
-    global.refocusFindInputIfBlurred = eval('(' + extractFunctionBody(src, 'refocusFindInputIfBlurred') + ')');
-    return global.refocusFindInputIfBlurred;
-  }
-
-  test('updateFindCount puts the caret back when a search blurred the box', () => {
-    const dom = stubDom();
-    global.findSearchUntil = Date.now() + 3000;
-    global.restorePendingFind = () => {};
-    global.setTimeout = () => 0;
-    loadRefocusHelper();
-    const updateFindCount = eval('(' + extractFunctionBody(src, 'updateFindCount') + ')');
-
-    updateFindCount({ matches: 3, activeMatchOrdinal: 1 });
-
-    expect(dom.findInput.focusCalls).toBe(1);
-    expect(global.document.activeElement).toBe(dom.findInput);
-    expect(dom.findCount.textContent).toBe('1/3');
-  });
-
-  test('updateFindCount never steals the caret from a field the reviewer moved to', () => {
-    const textarea = { tagName: 'TEXTAREA', id: 'review-body' };
-    const dom = stubDom({ activeElement: textarea });
-    global.findSearchUntil = Date.now() + 3000;
-    global.restorePendingFind = () => {};
-    global.setTimeout = () => 0;
-    loadRefocusHelper();
-    const updateFindCount = eval('(' + extractFunctionBody(src, 'updateFindCount') + ')');
-
-    updateFindCount({ matches: 3, activeMatchOrdinal: 1 });
-
-    expect(dom.findInput.focusCalls).toBe(0);
-    expect(global.document.activeElement).toBe(textarea);
-  });
-
-  test('updateFindCount ignores a result from outside a search window', () => {
-    const dom = stubDom();
-    global.findSearchUntil = 0; // window expired (or no search of ours is live)
-    global.restorePendingFind = () => {};
-    global.setTimeout = () => 0;
-    loadRefocusHelper();
-    const updateFindCount = eval('(' + extractFunctionBody(src, 'updateFindCount') + ')');
-
-    updateFindCount({ matches: 3, activeMatchOrdinal: 1 });
-
-    expect(dom.findInput.focusCalls).toBe(0);
-  });
-
-  test('updateFindCount leaves a closed find bar alone', () => {
-    const dom = stubDom({ barDisplay: 'none' });
-    global.findSearchUntil = Date.now() + 3000;
-    global.restorePendingFind = () => {};
-    global.setTimeout = () => 0;
-    loadRefocusHelper();
-    const updateFindCount = eval('(' + extractFunctionBody(src, 'updateFindCount') + ')');
-
-    updateFindCount({ matches: 3, activeMatchOrdinal: 1 });
-
-    expect(dom.findInput.focusCalls).toBe(0);
-  });
-
-  test('runFind opens the refocus window for the search it starts', () => {
-    const dom = stubDom();
-    global.findMatchCase = false;
+  // Loads the real functions from the source, on global (they call each other by
+  // name, so every one of them must be there).
+  function loadFind() {
+    global.findSearchRoots = eval('(' + extractFunctionBody(src, 'findSearchRoots') + ')');
+    global.collectFindMatches = eval('(' + extractFunctionBody(src, 'collectFindMatches') + ')');
+    global.paintFindMatches = eval('(' + extractFunctionBody(src, 'paintFindMatches') + ')');
+    global.clearFindMatches = eval('(' + extractFunctionBody(src, 'clearFindMatches') + ')');
+    global.updateFindCount = eval('(' + extractFunctionBody(src, 'updateFindCount') + ')');
+    global.scrollToActiveFindMatch = eval('(' + extractFunctionBody(src, 'scrollToActiveFindMatch') + ')');
+    global.runFind = eval('(' + extractFunctionBody(src, 'runFind') + ')');
+    global.closeFindBar = eval('(' + extractFunctionBody(src, 'closeFindBar') + ')');
+    global.openFindBar = eval('(' + extractFunctionBody(src, 'openFindBar') + ')');
+    global.cancelScheduledFind = eval('(' + extractFunctionBody(src, 'cancelScheduledFind') + ')');
+    global.scheduleFindFromTyping = eval('(' + extractFunctionBody(src, 'scheduleFindFromTyping') + ')');
+    global.FIND_MATCH_LIMIT = Number((src.match(/const FIND_MATCH_LIMIT = (\d+);/) || [])[1] || 5000);
+    global.findTypingTimer = null;
+    global.findMatches = [];
+    global.findIndex = -1;
     global.findStarted = false;
     global.lastFindQuery = '';
-    global.findSearchUntil = 0;
-    global.pendingFindRestore = null;
-    global.window = { electronAPI: { findInPage: () => {}, stopFindInPage: () => {} } };
-    global.setTimeout = () => 0;
-    const runFind = eval('(' + extractFunctionBody(src, 'runFind') + ')');
-    dom.findInput.value = 'the';
+    global.findMatchCase = false;
+  }
 
-    runFind('restart');
+  test('a search counts every match in the diff and starts at the first one', () => {
+    const dom = stubDom(['needle one', 'needle two', 'needle three', 'nothing here'], { query: 'needle' });
+    loadFind();
 
-    expect(global.findSearchUntil).toBeGreaterThan(Date.now());
+    global.runFind('restart');
+
+    expect(dom.findCount.textContent).toBe('1/3');
+    expect(global.findMatches).toHaveLength(3);
+    expect(dom.registry.get('diff-find').size).toBe(3);
+    expect(dom.registry.get('diff-find-active').size).toBe(1);
   });
 
-  test('openFindBar refocuses an already-open bar only when the caret left it', () => {
-    const dom = stubDom();
-    const openFindBar = eval('(' + extractFunctionBody(src, 'openFindBar') + ')');
+  test('the query text in the find box is never one of the matches', () => {
+    // The box is not a search root: 3 matches in the diff stay 3, not 4.
+    const dom = stubDom(['needle one', 'needle two', 'needle three'], { query: 'needle' });
+    loadFind();
 
-    // caret elsewhere (search moved it to the body): take it back
-    global.findSearchUntil = 0;
-    dom.activeElement = dom.body;
-    openFindBar();
-    expect(dom.findInput.focusCalls).toBe(1);
+    global.runFind('restart');
 
-    // caret already in the box: do NOT refocus (a double Cmd+F must not reset it)
-    dom.findInput.focusCalls = 0;
-    openFindBar();
-    expect(dom.findInput.focusCalls).toBe(0);
-    expect(dom.findBar.style.display).toBe('block');
+    expect(global.findMatches).toHaveLength(3);
+    expect(dom.findInput.value).toBe('needle');
+    expect(extractFunctionBody(src, 'runFind')).not.toContain("input.value = ''");
+  });
+
+  test('next and prev walk the matches and wrap around', () => {
+    const dom = stubDom(['needle one', 'needle two', 'needle three'], { query: 'needle' });
+    loadFind();
+    global.runFind('restart');
+
+    global.runFind('next');
+    expect(dom.findCount.textContent).toBe('2/3');
+    global.runFind('next');
+    expect(dom.findCount.textContent).toBe('3/3');
+    global.runFind('next');
+    expect(dom.findCount.textContent).toBe('1/3');
+    global.runFind('prev');
+    expect(dom.findCount.textContent).toBe('3/3');
+  });
+
+  test('next with nothing collected yet searches from the top', () => {
+    const dom = stubDom(['needle one', 'needle two'], { query: 'needle' });
+    loadFind();
+
+    global.runFind('next');
+
+    expect(dom.findCount.textContent).toBe('1/2');
+  });
+
+  test('the match-case toggle is honoured', () => {
+    const dom = stubDom(['NEEDLE here'], { query: 'needle' });
+    loadFind();
+
+    global.runFind('restart');
+    expect(dom.findCount.textContent).toBe('1/1');
+
+    global.findMatchCase = true;
+    global.runFind('restart');
+    expect(dom.findCount.textContent).toBe('0/0');
+    expect(dom.registry.has('diff-find')).toBe(false);
+  });
+
+  test('an empty query drops the marks and the counter', () => {
+    const dom = stubDom(['needle one', 'needle two'], { query: 'needle' });
+    loadFind();
+    global.runFind('restart');
+    expect(global.findMatches).toHaveLength(2);
+
+    dom.findInput.value = '';
+    global.runFind('restart');
+
+    expect(dom.findCount.textContent).toBe('0/0');
+    expect(global.findMatches).toHaveLength(0);
+    expect(global.findStarted).toBe(false);
+    expect(dom.registry.has('diff-find')).toBe(false);
+    expect(dom.registry.has('diff-find-active')).toBe(false);
+  });
+
+  test('closing the pane takes the marks with it and drops the pending search', () => {
+    const dom = stubDom(['needle one', 'needle two'], { query: 'needle' });
+    loadFind();
+    global.runFind('restart');
+    global.findTypingTimer = setTimeout(() => {}, 10000);
+
+    global.closeFindBar();
+
+    expect(dom.findBar.style.display).toBe('none');
+    expect(dom.findCount.textContent).toBe('0/0');
+    expect(global.findMatches).toHaveLength(0);
+    expect(global.findStarted).toBe(false);
+    expect(global.findTypingTimer).toBeNull();
+    expect(dom.registry.has('diff-find')).toBe(false);
+  });
+
+  test('the match list is capped so a one-letter query cannot build a huge list', () => {
+    const dom = stubDom(['needle '.repeat(6000)], { query: 'needle' });
+    loadFind();
+
+    global.runFind('restart');
+
+    expect(global.findMatches).toHaveLength(global.FIND_MATCH_LIMIT);
+    expect(dom.findCount.textContent).toBe('1/' + global.FIND_MATCH_LIMIT);
+  });
+
+  test('only the diff code cells are searched', () => {
+    expect(src).toContain("querySelectorAll('#diff-container span.d2h-code-line-ctn')");
+  });
+
+  test('the renderer no longer asks Electron to search the page', () => {
+    expect(src).not.toContain('electronAPI.findInPage');
+    expect(src).not.toContain('stopFindInPage');
+    expect(src).not.toContain('onFindResult');
+    expect(src).not.toContain('pendingFindRestore');
   });
 
   // ── Typing searches, after a pause ─────────────────────────────────────────
@@ -7031,8 +6993,7 @@ describe('Find bar keeps the caret in the box after a search', () => {
 
   test('typing schedules one search, with the text the reviewer stopped on', () => {
     jest.useFakeTimers();
-    const dom = stubDom();
-    dom.findInput.value = 'adm';
+    const dom = stubDom([], { query: 'adm' });
     const calls = [];
     global.findTypingTimer = null;
     global.runFind = (d) => calls.push(d);
@@ -7047,6 +7008,7 @@ describe('Find bar keeps the caret in the box after a search', () => {
     jest.advanceTimersByTime(50); // the pause elapsed
     expect(calls).toEqual(['restart']);
     jest.useRealTimers();
+    expect(dom.findInput.value).toBe('adm');
   });
 
   test('a pending typing search does nothing when the bar closed or the box emptied', () => {
@@ -7056,14 +7018,13 @@ describe('Find bar keeps the caret in the box after a search', () => {
     global.runFind = (d) => calls.push(d);
     const { scheduleFindFromTyping } = loadScheduler();
 
-    const closed = stubDom({ barDisplay: 'none' });
-    closed.findInput.value = 'adm';
+    const closed = stubDom([], { barDisplay: 'none', query: 'adm' });
     scheduleFindFromTyping();
     jest.advanceTimersByTime(400);
     expect(calls).toEqual([]);
+    expect(closed.findInput.value).toBe('adm');
 
-    const empty = stubDom();
-    empty.findInput.value = '';
+    const empty = stubDom([], { query: '' });
     global.findTypingTimer = null;
     scheduleFindFromTyping();
     jest.advanceTimersByTime(400);
@@ -7073,8 +7034,7 @@ describe('Find bar keeps the caret in the box after a search', () => {
 
   test('Enter cancels the search waiting on the typing pause', () => {
     jest.useFakeTimers();
-    const dom = stubDom();
-    dom.findInput.value = 'adm';
+    const dom = stubDom([], { query: 'adm' });
     const calls = [];
     global.findTypingTimer = null;
     global.runFind = (d) => calls.push(d);
@@ -7085,75 +7045,51 @@ describe('Find bar keeps the caret in the box after a search', () => {
     jest.advanceTimersByTime(1000);
     expect(calls).toEqual([]);
     jest.useRealTimers();
+    expect(dom.findInput.value).toBe('adm');
   });
 
-  test('the box wires typing to the debounce and Enter to the cancel', () => {
+  test('the box wires typing to the debounce, and typing drops the marks at once', () => {
     const setup = extractFunctionBody(src, 'setupFindBar');
     const inputHandler = setup.slice(setup.indexOf("addEventListener('input'"), setup.indexOf("addEventListener('keydown'"));
     expect(inputHandler).toContain('scheduleFindFromTyping()');
+    // The counter and the marks for the OLD query go immediately: the box must
+    // never show a count for text the reviewer has already replaced.
+    expect(inputHandler).toContain('clearFindMatches()');
+    expect(inputHandler).toContain('updateFindCount()');
     const enterHandler = setup.slice(setup.indexOf("addEventListener('keydown'"), setup.indexOf('if (nextBtn)'));
     expect(enterHandler).toContain('cancelScheduledFind()');
     // the old Enter-only design must be gone
     expect(setup).not.toContain('Search runs ONLY on Enter');
   });
 
-  // ── The query text is never lost to the in-flight clear ────────────────────
-  // runFind empties the box while the search runs (so the engine does not count
-  // the query text in the box itself). Anything typed in that window has to
-  // come back with the query in front of it, or keystrokes are swallowed.
+  test('openFindBar refocuses an already-open bar only when the caret left it', () => {
+    const dom = stubDom(['needle one'], { query: '' });
+    loadFind();
+    global.lastFindQuery = '';
 
-  function restoreDom(input) {
-    global.document = { getElementById: (id) => (id === 'find-input' ? input : null) };
-    return input;
-  }
+    // caret elsewhere: take it back
+    dom.activeElement = dom.body;
+    global.openFindBar();
+    expect(dom.findInput.focusCalls).toBe(1);
 
-  function makeInput(value) {
-    return {
-      value, selectionStart: value.length, selectionEnd: value.length,
-      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
-    };
-  }
-
-  test('an emptied box gets the query back at the caret it had', () => {
-    const input = restoreDom(makeInput(''));
-    global.lastFindQuery = 'adm';
-    global.pendingFindRestore = { value: 'adm', selStart: 1, selEnd: 1 };
-    const restorePendingFind = eval('(' + extractFunctionBody(src, 'restorePendingFind') + ')');
-
-    restorePendingFind();
-
-    expect(input.value).toBe('adm');
-    expect(input.selectionStart).toBe(1);
-    expect(global.pendingFindRestore).toBeNull();
+    // caret already in the box: do NOT refocus (a double Cmd+F must not reset it)
+    dom.findInput.focusCalls = 0;
+    global.openFindBar();
+    expect(dom.findInput.focusCalls).toBe(0);
+    expect(dom.findBar.style.display).toBe('block');
   });
 
-  test('characters typed while the search was in flight are kept as typed', () => {
-    // The input handler drops the search's own copy of the query, so a search
-    // that is still in flight can never overwrite or reorder typing.
-    const setup = extractFunctionBody(src, 'setupFindBar');
-    const inputHandler = setup.slice(setup.indexOf("addEventListener('input'"), setup.indexOf("addEventListener('keydown'"));
-    expect(inputHandler).toContain('if (pendingFindRestore) pendingFindRestore = null;');
-    // ...and the restore itself refuses to touch a box that has text in it.
-    const input = restoreDom(makeInput('uncommitted'));
-    global.lastFindQuery = 'Checkbox';
-    global.pendingFindRestore = { value: 'Checkbox', selStart: 8, selEnd: 8 };
-    const restorePendingFind = eval('(' + extractFunctionBody(src, 'restorePendingFind') + ')');
+  test('reopening the bar brings the last query back and searches it again', () => {
+    const dom = stubDom(['needle one', 'needle two'], { query: '' });
+    loadFind();
+    global.lastFindQuery = 'needle';
+    global.findBarHidden = true;
+    dom.findBar.style.display = 'none';
 
-    restorePendingFind();
+    global.openFindBar();
 
-    expect(input.value).toBe('uncommitted');
-    expect(global.pendingFindRestore).toBeNull();
-  });
-
-  test('a pending restore from an older query is dropped', () => {
-    const input = restoreDom(makeInput(''));
-    global.lastFindQuery = 'something else';
-    global.pendingFindRestore = { value: 'adm', selStart: 3, selEnd: 3 };
-    const restorePendingFind = eval('(' + extractFunctionBody(src, 'restorePendingFind') + ')');
-
-    restorePendingFind();
-
-    expect(input.value).toBe('');
+    expect(dom.findInput.value).toBe('needle');
+    expect(dom.findCount.textContent).toBe('1/2');
   });
 });
 
