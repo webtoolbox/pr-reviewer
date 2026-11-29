@@ -4574,7 +4574,14 @@ function wirePrReloadButton() {
       const prs = await refreshPrList();
       clearLoading();
       if (!prs) showToast('Could not reload the PR list', 'error', 6000);
-      else if (prs.length === 0) showToast('PR list reloaded — nothing pending', 'success', 3000);
+      else if (prs.length === 0) {
+        // Nothing pending any more: the empty list is not the whole story — the
+        // main screen has nothing left to review either, so switch it to the
+        // "All caught up!" state (the same screen the last review lands on).
+        closePrDropdown();
+        showToast('PR list reloaded — nothing pending', 'success', 3000);
+        showAllDoneState();
+      }
       else showToast(`PR list reloaded — ${prs.length} pending`, 'success', 3000);
     } catch (err) {
       clearLoading();
@@ -4607,6 +4614,11 @@ function renderPrList(prs, filterText) {
   }
 
   if (!prs || prs.length === 0) {
+    // With no filter and no PRs at all, "no PRs match your filter" would be a
+    // lie — say what actually happened.
+    const emptyMsg = searchValue
+      ? `No PRs match "${escapeHtml(searchValue)}"`
+      : 'No pull requests pending review';
     prDropdown.innerHTML = `
       <div class="pr-search-wrapper">
         <span class="search-icon"><svg viewBox="0 0 24 24" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
@@ -4614,7 +4626,7 @@ function renderPrList(prs, filterText) {
         ${prReloadButtonHtml()}
       </div>
       <div class="pr-dropdown-header">Pull Requests Pending Review</div>
-      <div class="pr-empty">No PRs match your filter</div>`;
+      <div class="pr-empty">${emptyMsg}</div>`;
     wirePrReloadButton();
     return;
   }

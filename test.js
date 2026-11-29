@@ -4703,6 +4703,93 @@ async function runTests() {
     prReloadToggleResult.toasts.some(t => /PR list reloaded/.test(t)) && prReloadToggleResult.header.includes('(3)'),
     JSON.stringify({ toasts: prReloadToggleResult.toasts, header: prReloadToggleResult.header }));
 
+  // ── PR dropdown: an empty reload switches the main screen too ────────────
+  global.__listAllPrsEmpty = true;
+  const emptyReload = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      loadDiff(${JSON.stringify(diffContent)});
+      await new Promise(r => setTimeout(r, 600));
+      currentPrNumber = 101;
+      cachedPrList = [{ number: 101, title: 'Fix login bug', author: 'alice', created: '2026-07-20T10:00:00Z', assignees: [], draft: false, repo: 'webtoolbox/Website-Toolbox' }];
+      checkedRepos = [{ owner: 'webtoolbox', name: 'Website-Toolbox', checked: true }];
+      prDropdown.classList.add('open');
+      prDropdownOpen = true;
+      renderPrList(cachedPrList);
+
+      const before = {
+        diffVisible: document.getElementById('diff-container').style.display !== 'none' && document.getElementById('diff-container').innerHTML.length > 0,
+        allDoneHidden: document.getElementById('all-done-state').style.display === 'none'
+      };
+
+      document.getElementById('pr-reload').click();
+      await new Promise(r => setTimeout(r, 1500));
+
+      const out = {
+        before,
+        allDoneVisible: getComputedStyle(document.getElementById('all-done-state')).display !== 'none',
+        allDoneText: (document.getElementById('all-done-state') || {}).textContent.replace(/\s+/g, ' ').trim().slice(0, 60),
+        diffCleared: document.getElementById('diff-container').innerHTML.length === 0,
+        diffHidden: document.getElementById('diff-container').style.display === 'none',
+        prInfo: (document.getElementById('pr-info') || {}).textContent.trim(),
+        approveHidden: getComputedStyle(document.getElementById('btn-approve')).display === 'none',
+        requestHidden: getComputedStyle(document.getElementById('btn-request-changes')).display === 'none',
+        dropdownClosed: !prDropdown.classList.contains('open'),
+        emptyMessage: (document.querySelector('#pr-dropdown .pr-empty') || {}).textContent || '(dropdown rendered after the screen changed)',
+        toasts: [...document.querySelectorAll('.toast')].map(t => t.textContent.trim())
+      };
+
+      // restore a normal reviewing state for the tests that follow
+      prDropdownOpen = false;
+      prDropdown.classList.remove('open');
+      loadDiff(${JSON.stringify(diffContent)});
+      await new Promise(r => setTimeout(r, 600));
+      return out;
+    })()
+  `);
+  global.__listAllPrsEmpty = false;
+
+  assert('Reload with nothing pending: the diff was on screen beforehand',
+    emptyReload.before.diffVisible === true && emptyReload.before.allDoneHidden === true,
+    JSON.stringify(emptyReload.before));
+  assert('Reload with nothing pending: the All caught up screen takes over',
+    emptyReload.allDoneVisible === true, JSON.stringify(emptyReload));
+  assert('Reload with nothing pending: the old diff is cleared off the screen',
+    emptyReload.diffCleared === true && emptyReload.diffHidden === true, JSON.stringify(emptyReload));
+  assert('Reload with nothing pending: the review buttons and PR title are reset',
+    emptyReload.approveHidden === true && emptyReload.requestHidden === true && /All caught up/.test(emptyReload.prInfo),
+    JSON.stringify({ prInfo: emptyReload.prInfo, approveHidden: emptyReload.approveHidden, requestHidden: emptyReload.requestHidden }));
+  assert('Reload with nothing pending: the PR dropdown closes and reports it',
+    emptyReload.dropdownClosed === true && emptyReload.toasts.some(t => /nothing pending/.test(t)),
+    JSON.stringify({ dropdownClosed: emptyReload.dropdownClosed, toasts: emptyReload.toasts }));
+
+  // the same reload, with PRs still pending, must NOT blank the screen
+  const reloadKeepsScreen = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      loadDiff(${JSON.stringify(diffContent)});
+      await new Promise(r => setTimeout(r, 600));
+      currentPrNumber = 101;
+      prDropdown.classList.add('open');
+      prDropdownOpen = true;
+      renderPrList([{ number: 101, title: 'Fix login bug', author: 'alice', created: '2026-07-20T10:00:00Z', assignees: [], draft: false, repo: 'webtoolbox/Website-Toolbox' }]);
+      document.getElementById('pr-reload').click();
+      await new Promise(r => setTimeout(r, 1500));
+      const out = {
+        allDoneHidden: getComputedStyle(document.getElementById('all-done-state')).display === 'none',
+        diffStillThere: document.getElementById('diff-container').innerHTML.length > 0,
+        dropdownOpen: prDropdown.classList.contains('open'),
+        toasts: [...document.querySelectorAll('.toast')].map(t => t.textContent.trim())
+      };
+      prDropdownOpen = false;
+      prDropdown.classList.remove('open');
+      return out;
+    })()
+  `);
+  assert('Reload with PRs still pending: the screen and the diff are left alone',
+    reloadKeepsScreen.allDoneHidden === true && reloadKeepsScreen.diffStillThere === true && reloadKeepsScreen.dropdownOpen === true,
+    JSON.stringify(reloadKeepsScreen));
+  assert('Reload with PRs still pending: the fresh count is reported',
+    reloadKeepsScreen.toasts.some(t => /3 pending/.test(t)), JSON.stringify(reloadKeepsScreen.toasts));
+
   // Leave the suite on the fixture diff, exactly as we found it
   await mainWindow.webContents.executeJavaScript(`
     loadDiff(${JSON.stringify(diffContent)});
@@ -4785,7 +4872,7 @@ ipcMain.handle('save-repos', async (event, repos) => ({ success: true }));
 ipcMain.handle('list-all-prs', async (event, { repos, filter }) => ({
   // counted so the PR-dropdown reload button can be verified end to end
   __listAllPrsCalls: (global.__listAllPrsCalls = (global.__listAllPrsCalls || 0) + 1),
-  prs: [
+  prs: global.__listAllPrsEmpty ? [] : [
     { number: 101, title: 'Fix login bug', author: 'alice', created: '2026-07-20T10:00:00Z', reviewers: ['webtoolbox'], assignees: ['alice', 'bob'], draft: false, repo: 'webtoolbox/Website-Toolbox' },
     { number: 102, title: 'Add dark mode', author: 'bob', created: '2026-07-21T10:00:00Z', reviewers: [], assignees: ['charlie'], draft: true, repo: 'webtoolbox/Website-Toolbox' },
     { number: 103, title: 'Update README', author: 'charlie', created: '2026-07-22T10:00:00Z', reviewers: ['webtoolbox'], assignees: [], draft: false, repo: 'webtoolbox/Website-Toolbox' }

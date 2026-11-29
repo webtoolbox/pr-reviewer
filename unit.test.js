@@ -6533,13 +6533,17 @@ describe('PR number copy icon', () => {
   test('the toolbar has a copy button next to the PR # box', () => {
     expect(htmlSource).toContain('id="btn-copy-pr"');
     expect(htmlSource).toContain('title="Copy PR number"');
-    // Sits inside the PR # wrapper, right after the number input
+    // Inside the PR # wrapper, after the number input — with the PR list
+    // chevron first, so the dropdown arrow hugs the number box and the copy
+    // button sits outside it.
     const wrapperIdx = htmlSource.indexOf('id="pr-number-wrapper"');
     const inputIdx = htmlSource.indexOf('id="pr-number"');
     const copyIdx = htmlSource.indexOf('id="btn-copy-pr"');
+    const listIdx = htmlSource.indexOf('id="btn-pr-list"');
     expect(wrapperIdx).toBeGreaterThan(-1);
     expect(copyIdx).toBeGreaterThan(inputIdx);
-    expect(copyIdx).toBeLessThan(htmlSource.indexOf('id="btn-pr-list"'));
+    expect(listIdx).toBeGreaterThan(inputIdx);
+    expect(listIdx).toBeLessThan(copyIdx);
   });
 
   test('clicking it copies the loaded PR number through the main-process clipboard', () => {
@@ -7083,5 +7087,63 @@ describe('PR dropdown reload button', () => {
     await handlers.click({ stopPropagation: () => {} });
 
     expect(toasts.some(t => t.type === 'error' && /Could not reload/.test(t.msg))).toBe(true);
+  });
+  // Shared stub: the reload button handler plus the two main-screen calls it
+  // must (or must not) make.
+  function stubReload({ refresh }) {
+    const handlers = {};
+    const btn = {
+      id: 'pr-reload', disabled: false, isConnected: true,
+      classList: {
+        _s: new Set(),
+        add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); }, contains(c) { return this._s.has(c); }
+      },
+      addEventListener: (evt, fn) => { handlers[evt] = fn; }
+    };
+    global.document = { getElementById: (id) => (id === 'pr-reload' ? btn : null) };
+    global.window = {};
+    global.refreshPrList = refresh;
+    const toasts = [];
+    global.showToast = (msg, type) => { toasts.push({ msg, type }); return { _dismiss: () => {} }; };
+    const calls = { allDone: 0, closed: 0 };
+    global.showAllDoneState = () => { calls.allDone++; };
+    global.closePrDropdown = () => { calls.closed++; };
+    const wirePrReloadButton = eval('(' + extractFunctionBody(src, 'wirePrReloadButton') + ')');
+    wirePrReloadButton();
+    return { handlers, btn, toasts, calls };
+  }
+
+  test('an empty reload also switches the main screen to the All caught up screen', async () => {
+    const { handlers, calls, toasts } = stubReload({ refresh: async () => [] });
+
+    await handlers.click({ stopPropagation: () => {} });
+
+    expect(calls.allDone).toBe(1);
+    expect(calls.closed).toBe(1); // an empty dropdown over the all-done screen helps nobody
+    expect(toasts.some(t => /nothing pending/.test(t.msg))).toBe(true);
+  });
+
+  test('a reload that still has PRs leaves the main screen alone', async () => {
+    const { handlers, calls, toasts } = stubReload({ refresh: async () => [{ number: 7 }] });
+
+    await handlers.click({ stopPropagation: () => {} });
+
+    expect(calls.allDone).toBe(0);
+    expect(calls.closed).toBe(0);
+    expect(toasts.some(t => /1 pending/.test(t.msg))).toBe(true);
+  });
+
+  test('a failed reload never claims the work is finished', async () => {
+    const { handlers, calls } = stubReload({ refresh: async () => null });
+
+    await handlers.click({ stopPropagation: () => {} });
+
+    expect(calls.allDone).toBe(0);
+  });
+
+  test('the empty list says nothing is pending rather than blaming a filter', () => {
+    const renderBody = extractFunctionBody(src, 'renderPrList');
+    expect(renderBody).toContain("'No pull requests pending review'");
+    expect(renderBody).toContain('No PRs match "${escapeHtml(searchValue)}"');
   });
 });
