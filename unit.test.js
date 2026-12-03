@@ -4668,13 +4668,17 @@ describe('AI Chat and Hermes profile', () => {
     expect(fn).toContain('\\`rg\\` over \\`grep\\`');
   });
 
-  test('propose-rules prompt includes fd/rg preference', () => {
+  test('propose-rules asks the AI to answer from the prompt with no tools', () => {
     const fn = mainSource.substring(
       mainSource.indexOf('ipcMain.handle(\'propose-rules\''),
       mainSource.indexOf('// Save proposed rules to files')
     );
-    expect(fn).toContain('\\`fd\\` over \\`find\\`');
-    expect(fn).toContain('\\`rg\\` over \\`grep\\`');
+    // The analysis must NOT invite a repo search: the whole rule set is in the
+    // prompt, and a search is what turned an 11s answer into a 505s agent run.
+    expect(fn).not.toContain('`fd` over `find`');
+    expect(fn).not.toContain('`rg` over `grep`');
+    expect(fn).toContain('Do NOT run tools, commands or searches');
+    expect(fn).toContain('Reply with the JSON object immediately');
   });
 
   // ── save-agent-rules: a "modify" proposal must REPLACE its target ─────────
@@ -6255,16 +6259,20 @@ describe('Rules analysis (long-running AI)', () => {
     mainSource.indexOf('// ── Rule application helpers')
   );
 
-  test('propose-rules does NOT kill the analysis on a wall-clock timer', () => {
+  test('propose-rules is one bounded model turn, not a runaway agent run', () => {
     const fn = proposeHandler();
-    // Regression: `timeout: 60000` killed every analysis that ran past a minute —
-    // execFile reports `Command failed: hermes chat ...` (killed: true) and the
-    // reviewer never saw the suggestions. The agent reads the rules files and
-    // searches the repo first, so a legitimate run takes minutes.
-    expect(fn).not.toMatch(/const aiOpts = \{[^}]*timeout/);
+    // Regression: this started as a full agent run in the PR's checkout that
+    // read the rules files, searched the repo and took minutes (a 505s run was
+    // reported). Everything it needs is in the prompt, so the call is pinned to
+    // a single model turn with minimal reasoning and a 60s wall-clock ceiling.
+    expect(fn).toContain("args.push('--max-turns', '1', '--run-budget', '60', '--reasoning', 'minimal')");
+    // No checkout is handed over: with no tools to run there is nothing to
+    // search, and the agent cannot pick a repo of its own to write into.
+    expect(fn).not.toContain('aiOpts.cwd');
+    expect(fn).not.toContain('repoWritePolicyLines');
     expect(fn).toContain('const aiOpts = {};');
-    // The repo cwd is still handed over so fd/rg land on the right codebase.
-    expect(fn).toContain('if (rulesRepoPath && fs.existsSync(rulesRepoPath)) aiOpts.cwd = rulesRepoPath;');
+    // A failed run still resolves so the reviewer gets an error instead of a
+    // spinner that never ends.
     expect(fn).toContain('resolve({ proposals: [], availableFiles, error: err.message })');
   });
 
@@ -6597,8 +6605,9 @@ describe('Rules target the reviewed PR repo (main process)', () => {
     const proposeBody = mainSource.substring(start, start + 6000);
     expect(proposeBody).toContain('for the ${owner}/${repo} repository');
     expect(proposeBody).toContain('const target = resolveRulesRepo(data && data.repo)');
-    // The analysis runs inside the PR's own checkout so fd/rg hit the right code
-    expect(proposeBody).toContain('aiOpts.cwd = rulesRepoPath');
+    // The analysis answers from the prompt alone — no checkout, no tools.
+    expect(proposeBody).not.toContain('aiOpts.cwd');
+    expect(proposeBody).toContain('aiOpts');
   });
 
   test('saving writes rules to the resolved repo', () => {
@@ -6746,11 +6755,17 @@ describe('Repo write guard wiring (main process)', () => {
     expect(policy).toContain('Repository checkout to use for ALL git commands: ');
     expect(policy).toContain('NEVER run a branch- or tree-changing command');
     expect(policy).toContain('their current branch must not change');
-    // ai-chat, the rules proposal and auto-fix all carry it
+    // ai-chat and auto-fix carry it — the prompts whose agent runs git. The
+    // rules proposal does NOT: it answers from the prompt with no tools at all,
+    // so it has no checkout to name.
     expect(mainSource).toContain('for (const line of repoWritePolicyLines(repoPath)) lines.push(line);');
-    expect(mainSource).toContain("${repoWritePolicyLines(rulesRepoPath).map(l => '\\n' + l).join('')}");
     expect(mainSource).toContain("${repoWritePolicyLines(repoPath).map(l => '\\n' + l).join('')}");
     expect(mainSource).toContain('**Checkout**: ${repoPath}');
+    const proposeBody = mainSource.substring(
+      mainSource.indexOf("ipcMain.handle('propose-rules'"),
+      mainSource.indexOf('// ── Rule application helpers')
+    );
+    expect(proposeBody).not.toContain('repoWritePolicyLines');
   });
 });
 
@@ -7230,5 +7245,76 @@ describe('PR dropdown reload button', () => {
     const renderBody = extractFunctionBody(src, 'renderPrList');
     expect(renderBody).toContain("'No pull requests pending review'");
     expect(renderBody).toContain('No PRs match "${escapeHtml(searchValue)}"');
+  });
+});
+
+// ── Comments panel: deleting the whole-PR comment ──
+// A comment written with the panel's "+" lives in the review body, not in the
+// `comments` array, so it used to render with no delete icon at all.
+
+describe('Comments panel deletes the whole-PR comment', () => {
+  const rendererSource = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+  const listBody = extractFunctionBody(rendererSource, 'renderCommentsList');
+  const wireBody = extractFunctionBody(rendererSource, 'wireCommentsPanel');
+  const deleteBody = extractFunctionBody(rendererSource, 'deletePrComment');
+
+  test('the PR row gets the same trash button as a local comment', () => {
+    expect(listBody).toContain('const canDeletePr = item.pr === true;');
+    expect(listBody).toContain('(canDelete || canDeletePr)');
+    // Submitted GitHub comments stay read-only
+    expect(listBody).toContain("item.uid !== null && item.uid !== undefined && item.uid !== ''");
+  });
+
+  test('the trash on the PR row deletes the PR comment, not a line comment', () => {
+    expect(wireBody).toContain("row.dataset.commentPr === '1'");
+    expect(wireBody).toContain('deletePrComment();');
+    // The row click (edit dialog) must not also fire
+    expect(wireBody).toContain('e.stopPropagation();');
+  });
+
+  test('deleting it clears the review body and refreshes the panel', () => {
+    expect(deleteBody).toContain("reviewBody.value = '';");
+    // The same event a keystroke produces, so the draft autosave, the panel and
+    // the dialog's disabled state all follow.
+    expect(deleteBody).toContain("new Event('input', { bubbles: true })");
+    expect(deleteBody).toContain('renderCommentsList();');
+  });
+});
+
+// ── Description pane: sizing for large images ──
+// PR attachments are downloaded right before the pane auto-opens, so the image
+// size is often unknown when it appears. A fixed timer decided the layout while
+// the screenshots were still loading and left them at the 600px default.
+
+describe('Description pane sizes itself for large images', () => {
+  const rendererSource = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+  const sizeBody = extractFunctionBody(rendererSource, 'sizePrDescPaneForImages');
+  const openBody = extractFunctionBody(rendererSource, 'openPrDescDropdown');
+
+  test('the sizing is re-checked when an image reports its size', () => {
+    expect(sizeBody).toContain("img.addEventListener('load', widenIfLarge)");
+    // An image that errored may still be re-requested later
+    expect(sizeBody).toContain("img.addEventListener('error', widenIfLarge)");
+    // An image whose size is not known yet must still be watched
+    expect(sizeBody).toContain('if (img.complete && img.naturalWidth) continue;');
+  });
+
+  test('a large image widens the pane and keeps its images inside it', () => {
+    expect(sizeBody).toContain("dropdown.style.width = '95vw'");
+    expect(sizeBody).toContain("img.style.maxWidth = '100%'");
+    expect(sizeBody).toContain('img.naturalWidth > PR_DESC_LARGE_IMAGE.width');
+  });
+
+  test('opening the pane does not decide the layout on a timer', () => {
+    expect(openBody).toContain('sizePrDescPaneForImages(dropdown);');
+    expect(openBody).not.toContain('setTimeout');
+  });
+
+  test('closing the pane gives the plain narrow layout back', () => {
+    const closeBody = extractFunctionBody(rendererSource, 'closePrDescDropdown');
+    expect(closeBody).toContain("dropdown.style.width = '';");
+    expect(closeBody).toContain("dropdown.style.maxWidth = '';");
+    expect(closeBody).toContain("dropdown.style.maxHeight = '';");
+    expect(closeBody).toContain("dropdown.style.overflow = '';");
   });
 });

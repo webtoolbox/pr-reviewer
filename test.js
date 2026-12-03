@@ -3525,6 +3525,90 @@ async function runTests() {
   assert('The next PR re-opens the pane with its own description',
     descNoRepeat.newPrOpened && descNoRepeat.showsThirdBody, JSON.stringify(descNoRepeat));
 
+  // A description holding a big image opens wide from the START, even though
+  // the image reports its size only after the pane is already on screen. PR
+  // attachments are downloaded just before the pane auto-opens, so the natural
+  // size is usually still unknown at that moment. The old fixed 50ms probe ran
+  // while the screenshot was still loading, saw naturalWidth 0, decided the
+  // body held nothing large and left the image squeezed into the 600px pane.
+  const descImageTest = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      // Wait for an image to report its natural size, polling so a missed event
+      // cannot make the test pass by timing out.
+      const waitForSize = async (img) => {
+        for (let i = 0; i < 100 && !(img.complete && img.naturalWidth); i++) await sleep(20);
+        await sleep(50);
+      };
+      const bigCanvas = (w, h) => {
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        c.getContext('2d').fillRect(0, 0, w, h);
+        return c.toDataURL('image/png');
+      };
+
+      closePrDescDropdown();
+      prDescShownFor = null;
+      currentPrNumber = 6001;
+      // Not loaded yet (the file does not exist) — the state an auto-opened
+      // description of a fresh PR starts in.
+      currentPrBody = '![screenshot](file:///tmp/pr-reviewer-missing-desc-image.png)';
+      autoShowPrDescForNewPr(6001);
+      const dd = document.getElementById('pr-desc-dropdown');
+      const img = dd ? dd.querySelector('img') : null;
+      if (!img) return { error: 'no image element rendered' };
+      const widthBefore = Math.round(dd.getBoundingClientRect().width);
+
+      // Well past the 50ms a one-shot layout probe used to get.
+      await sleep(200);
+
+      // The screenshot finally arrives, at 1200x400.
+      img.src = bigCanvas(1200, 400);
+      await waitForSize(img);
+
+      const widened = {
+        naturalWidth: img.naturalWidth,
+        widthBefore,
+        widthAfter: Math.round(dd.getBoundingClientRect().width),
+        paneWidth: dd.style.width,
+        imgMaxWidth: img.style.maxWidth,
+        windowWidth: window.innerWidth
+      };
+      closePrDescDropdown();
+
+      // A description with only a small image keeps the narrow pane.
+      prDescShownFor = null;
+      currentPrNumber = 6002;
+      currentPrBody = '![icon](file:///tmp/pr-reviewer-missing-desc-image.png)';
+      autoShowPrDescForNewPr(6002);
+      const smallImg = dd.querySelector('img');
+      smallImg.src = bigCanvas(320, 120);
+      await waitForSize(smallImg);
+      const small = {
+        naturalWidth: smallImg.naturalWidth,
+        width: Math.round(dd.getBoundingClientRect().width),
+        paneWidth: dd.style.width
+      };
+      closePrDescDropdown();
+
+      return { widened, small };
+    })()
+  `);
+  assert('An image that reports its size after the pane opened still widens it',
+    !!descImageTest && !descImageTest.error && descImageTest.widened &&
+      descImageTest.widened.naturalWidth === 1200 && descImageTest.widened.widthBefore === 600 &&
+      descImageTest.widened.widthAfter > 600,
+    JSON.stringify(descImageTest));
+  assert('Images in the widened description pane stay inside it',
+    !!descImageTest && descImageTest.widened &&
+      descImageTest.widened.paneWidth === '95vw' && descImageTest.widened.imgMaxWidth === '100%',
+    JSON.stringify(descImageTest));
+  assert('A small description image keeps the pane narrow',
+    !!descImageTest && descImageTest.small && descImageTest.small.naturalWidth === 320 &&
+      descImageTest.small.width === 600 && descImageTest.small.paneWidth === '',
+    JSON.stringify(descImageTest));
+
   // ===================== ONE PANE AT A TIME =====================
 
   // The toolbar buttons stop propagation, so the document-level "click outside
@@ -4037,6 +4121,69 @@ async function runTests() {
     !!panelDeleteTest && panelDeleteTest.commentsAfter === 1 &&
       panelDeleteTest.rowsAfter === 2 && panelDeleteTest.deletesAfter === 1,
     JSON.stringify(panelDeleteTest));
+
+  // ===== DELETING THE WHOLE-PR COMMENT FROM THE PANEL =====
+  // A comment written in the "+" dialog is not a `comments` entry — its text is
+  // the review body — so it used to render with no delete icon at all: the user
+  // could add a PR comment and had no way to remove it from the panel. It now
+  // carries the same trash button, which clears the box.
+  const prCommentDeleteTest = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      const panel = document.getElementById('comments-panel');
+      const ta = document.getElementById('review-body');
+      ta.value = 'Comment on the whole pull request';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      comments = [];
+      inlineReviewComments = [
+        { id: 1, path: 'src/App.js', line: 12, side: 'RIGHT', body: 'submitted github comment', author: 'octocat' }
+      ];
+      renderCommentsList();
+
+      const prRow = panel.querySelector('[data-comment-pr="1"]');
+      const deleteBtn = prRow ? prRow.querySelector('.c-delete') : null;
+      const submittedRow = Array.from(panel.querySelectorAll('.comment-list-item'))
+        .find(r => r.textContent.includes('octocat'));
+
+      const before = {
+        prRowFound: !!prRow,
+        prRowHasDelete: !!deleteBtn,
+        submittedHasDelete: !!(submittedRow && submittedRow.querySelector('.c-delete')),
+        submitBtn: !!panel.querySelector('.c-submit-review'),
+        commentsCount: comments.length
+      };
+
+      // The trash must not fall through to the row click (which opens the
+      // dialog to edit the comment).
+      let dialogOpened = false;
+      const dialog = document.getElementById('pr-comment-panel');
+      if (deleteBtn) { deleteBtn.click(); dialogOpened = dialog.classList.contains('open'); }
+
+      return Object.assign(before, {
+        dialogOpened,
+        bodyAfter: ta.value,
+        prRowAfter: !!panel.querySelector('[data-comment-pr="1"]'),
+        submitBtnAfter: !!panel.querySelector('.c-submit-review'),
+        countTextAfter: (panel.querySelector('.comments-panel-header span:last-child') || {}).textContent || '',
+        commentsCountAfter: comments.length
+      });
+    })()
+  `);
+  assert('The whole-PR comment row shows a delete icon',
+    !!prCommentDeleteTest && prCommentDeleteTest.prRowFound === true &&
+      prCommentDeleteTest.prRowHasDelete === true,
+    JSON.stringify(prCommentDeleteTest));
+  assert('Submitted GitHub comment rows still have no delete icon',
+    !!prCommentDeleteTest && prCommentDeleteTest.submittedHasDelete === false,
+    JSON.stringify(prCommentDeleteTest));
+  assert('Deleting the whole-PR comment clears the review body and its row',
+    !!prCommentDeleteTest && prCommentDeleteTest.bodyAfter === '' &&
+      prCommentDeleteTest.prRowAfter === false && prCommentDeleteTest.dialogOpened === false,
+    JSON.stringify(prCommentDeleteTest));
+  assert('Removing the only pending comment takes the Submit button with it',
+    !!prCommentDeleteTest && prCommentDeleteTest.submitBtn === true &&
+      prCommentDeleteTest.submitBtnAfter === false &&
+      prCommentDeleteTest.countTextAfter.includes('1 comment'),
+    JSON.stringify(prCommentDeleteTest));
 
   // ===== "+" ADDS A COMMENT ON THE ENTIRE PR =====
   // The toolbar has no comment icon: the "+" in the All Comments panel opens a
