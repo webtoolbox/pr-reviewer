@@ -4578,14 +4578,9 @@ ipcMain.handle('propose-rules', async (event, data = {}) => {
     }
   }
 
-  // The app's own clone, named in the prompt: the agent searches files while
-  // analysing, and it must do that here, not in the reviewer's own checkout.
-  const rulesRepoPath = (data && data.repoPath) || getLocalRepoPath(target.key);
-
   const prompt = `You are analyzing code review feedback to propose new agent rules for the ${owner}/${repo} repository.
-${repoWritePolicyLines(rulesRepoPath).map(l => '\n' + l).join('')}
 
-When you search or locate files/code as part of this analysis, ALWAYS prefer \`fd\` over \`find\` and \`rg\` over \`grep\` — they are installed and far faster.
+Answer from the text in THIS message alone. Do NOT run tools, commands or searches, and do not read or open any files — AGENTS.md and every rules file it references are reproduced below in full, so everything the analysis needs is already here. Reply with the JSON object immediately.
 
 AGENTS.md content:
 ${agentsMd}
@@ -4612,17 +4607,19 @@ Keep rules concise — one sentence each when possible.`;
     // -Q (quiet) suppresses hermes' banner and box-drawing UI so the response is
     // the raw JSON the prompt asks for — no border pipes or chrome to strip.
     const args = ['chat', '-p', rulesConfig.aiProfile || appConfig.hermesProfile || 'wt', '-q', prompt, '-Q'];
-    // Run inside the PR's repo when we have one, so fd/rg searches the prompt
-    // invites land on the right codebase (the app's own cwd is not the repo).
-    // No wall-clock kill. The old `timeout: 60000` killed the analysis mid-run:
-    // the agent reads AGENTS.md + the instruction files and searches the repo
-    // before answering, so a legitimate run takes minutes, and every run that
-    // passed 60s failed with execFile's `Command failed: hermes chat ...`
-    // (killed: true) — the reviewer never saw the suggestions. Hermes caps its
-    // own idle time (agent.gateway_timeout); the process ends on its own and the
-    // renderer keeps a progress toast up until it does.
+    // Fast and bounded on purpose. This used to be a full agent run with the
+    // PR's checkout as its cwd: the agent re-read the rules files, searched the
+    // repo and took minutes (a 505s run was reported), burning tokens on work
+    // the prompt already carries. Everything the analysis needs — AGENTS.md,
+    // every referenced rules file and the feedback — is in the prompt, so the
+    // call must be a SINGLE model turn (`--max-turns 1`: no tool loop to wander
+    // off into), with minimal reasoning (nothing here is a reasoning problem)
+    // and a 60s wall-clock ceiling (`--run-budget`) so a stalled run cannot hold
+    // the review queue. No cwd is handed over either: with no tools to run there
+    // is nothing to search, and the agent can no longer pick a checkout of its
+    // own to write into. Measured: ~11s per analysis, against minutes before.
+    args.push('--max-turns', '1', '--run-budget', '60', '--reasoning', 'minimal');
     const aiOpts = {};
-    if (rulesRepoPath && fs.existsSync(rulesRepoPath)) aiOpts.cwd = rulesRepoPath;
     const proc = require('child_process').execFile(aiCmd, args, aiOpts, (err, stdout) => {
       if (err) { log('ERROR', '[propose-rules] AI command failed:', err.message); resolve({ proposals: [], availableFiles, error: err.message }); return; }
       log('INFO', '[propose-rules] AI response received, length:', stdout.length, 'chars');
