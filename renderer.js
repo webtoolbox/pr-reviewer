@@ -6048,12 +6048,14 @@ function renderCommentsList() {
       : item.kind === 'ai' ? '<span class="c-badge pending ai">AI</span>'
       : '';
     const loc = item.location ? `<span class="c-location">${escapeHtml(item.location)}</span>` : '';
-    // Only the user's own (local) comments carry a uid and can be deleted from
-    // here. Rows for comments already submitted to GitHub are read-only, and
-    // the PR-level row is edited by reopening the dialog (its text is the
-    // review body, not a deletable line comment).
+    // Delete button: the user's own (local) line/file comments carry a uid; the
+    // whole-PR comment added with the panel's "+" has no uid (its text is the
+    // review body), so it is marked as the PR row instead. Rows for comments
+    // already submitted to GitHub stay read-only — there is nothing local to
+    // delete and the app must not touch another reviewer's comment.
     const canDelete = item.uid !== null && item.uid !== undefined && item.uid !== '';
-    const deleteBtn = canDelete ? `<button class="c-delete" title="Delete comment" aria-label="Delete comment">
+    const canDeletePr = item.pr === true;
+    const deleteBtn = (canDelete || canDeletePr) ? `<button class="c-delete" title="Delete comment" aria-label="Delete comment">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.5h11M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4 4.5l.7 8.2a1.5 1.5 0 0 0 1.5 1.3h3.6a1.5 1.5 0 0 0 1.5-1.3l.7-8.2M6.5 7v4M9.5 7v4"/></svg>
       </button>` : '';
     html += `
@@ -6119,12 +6121,18 @@ function wireCommentsPanel() {
     });
   });
 
-  // Click the trash icon to delete a local comment (row click must not fire)
+  // Click the trash icon to delete a local comment (row click must not fire).
+  // The whole-PR row deletes the PR comment instead — its text lives in the
+  // review body, not in the `comments` array, so it has its own path.
   commentsPanel.querySelectorAll('.c-delete').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const row = btn.closest('.comment-list-item');
       if (!row) return;
+      if (row.dataset.commentPr === '1') {
+        deletePrComment();
+        return;
+      }
       const uidRaw = row.dataset.commentUid || '';
       if (uidRaw === '') return;
       deleteCommentFromPanel(parseInt(uidRaw, 10));
@@ -6153,6 +6161,21 @@ function deleteCommentFromPanel(uid) {
     autoSaveDraft();
   }
   renderCommentsList();
+}
+
+// Delete the comment on the whole PR from the All Comments panel. Its text is
+// the review body (#review-body) — the box the "+" dialog writes into and
+// submitReview() sends as the review body — so deleting it clears that box
+// rather than splicing the `comments` array.
+function deletePrComment() {
+  if (!reviewBody) return;
+  reviewBody.value = '';
+  // Dispatching the same event a keystroke produces keeps everything downstream
+  // in step: the draft autosave, the panel re-render and the dialog's
+  // "Add Comment" disabled state all listen for input on this box.
+  reviewBody.dispatchEvent(new Event('input', { bubbles: true }));
+  renderCommentsList();
+  showToast('PR comment removed', 'info', 3000);
 }
 
 function scrollToCommentLocation(filePath, lineNum, commentUid) {
@@ -6479,25 +6502,15 @@ function openPrDescDropdown() {
   dropdown.style.left = `${infoRect.left}px`;
   dropdown.style.transform = 'none';
 
-  // Check for large images and expand if needed
-  setTimeout(() => {
-    const imgs = dropdown.querySelectorAll('img');
-    let hasLargeImg = false;
-    for (const img of imgs) {
-      if (img.naturalWidth > 600 || img.naturalHeight > 400) { hasLargeImg = true; break; }
-    }
-    if (hasLargeImg) {
-      dropdown.style.width = '95vw';
-      dropdown.style.maxWidth = '95vw';
-      dropdown.style.maxHeight = '85vh';
-      dropdown.style.overflow = 'auto';
-      // Also make images responsive within the wider dropdown
-      dropdown.querySelectorAll('img').forEach(img => {
-        img.style.maxWidth = '100%';
-        img.style.height = 'auto';
-      });
-    }
-  }, 50);
+  // Size the pane for screenshots. The pane is 600px wide by default, so a
+  // typical attachment is squeezed to a third of its size; a pane holding a
+  // large image is widened to 95vw and its images made responsive. The check
+  // must be load-aware: an image that has not finished loading reports
+  // naturalWidth 0, and the old fixed 50ms timer therefore looked at an
+  // auto-opened description BEFORE its screenshot had arrived, decided there
+  // was nothing large in it and left every image small. Re-check on each
+  // image's load instead (see sizePrDescPaneForImages).
+  sizePrDescPaneForImages(dropdown);
 
   dropdown.classList.add('open');
 
@@ -6525,6 +6538,46 @@ function togglePrDescDropdown() {
   openPrDescDropdown();
 }
 
+// A description image is "large" from 600x400 up — bigger than the default
+// 600px pane can show without shrinking it.
+const PR_DESC_LARGE_IMAGE = { width: 600, height: 400 };
+
+// Widen the description pane for a large image, and re-check when an image
+// reports its size. `naturalWidth`/`naturalHeight` are 0 until the image has
+// loaded, and PR attachments are downloaded just before the pane auto-opens, so
+// the size is often unknown at open time. A one-shot timer here decided the
+// layout while the screenshots were still loading, which is why the description
+// of a freshly shown PR displayed its images at the 600px default.
+function sizePrDescPaneForImages(dropdown) {
+  if (!dropdown) return;
+  const imgs = Array.from(dropdown.querySelectorAll('img'));
+
+  const widenIfLarge = () => {
+    if (!imgs.some(img => img.naturalWidth > PR_DESC_LARGE_IMAGE.width || img.naturalHeight > PR_DESC_LARGE_IMAGE.height)) return;
+    dropdown.style.width = '95vw';
+    dropdown.style.maxWidth = '95vw';
+    dropdown.style.maxHeight = '85vh';
+    dropdown.style.overflow = 'auto';
+    // Make the images responsive within the wider pane
+    imgs.forEach(img => {
+      img.style.maxWidth = '100%';
+      img.style.height = 'auto';
+    });
+  };
+
+  widenIfLarge();
+
+  for (const img of imgs) {
+    // Already loaded — the check above saw it.
+    if (img.complete && img.naturalWidth) continue;
+    // No removal: widenIfLarge is idempotent, and the elements (with their
+    // listeners) are dropped when the next open replaces the pane's content.
+    // Listening for error too keeps a re-requested image able to widen later.
+    img.addEventListener('load', widenIfLarge);
+    img.addEventListener('error', widenIfLarge);
+  }
+}
+
 // Show the description when a new PR appears on screen, without a click. Never
 // re-shows for the PR already displayed, so reloading a PR (Cmd+R) or
 // re-selecting it leaves the pane as the reviewer left it.
@@ -6541,7 +6594,15 @@ function autoShowPrDescForNewPr(prNumber) {
 // closes those panes back (closeToolbarPanesForPrDesc).
 function closePrDescDropdown() {
   const dropdown = document.getElementById('pr-desc-dropdown');
-  if (dropdown) { dropdown.classList.remove('open'); dropdown.style.width = ''; dropdown.style.maxWidth = ''; }
+  if (dropdown) {
+    dropdown.classList.remove('open');
+    // Undo the wide layout too, so a window that a large image widened hands
+    // the plain 600px pane back to the next PR that has none.
+    dropdown.style.width = '';
+    dropdown.style.maxWidth = '';
+    dropdown.style.maxHeight = '';
+    dropdown.style.overflow = '';
+  }
   const toggleBtn = document.querySelector('.pr-desc-toggle');
   if (toggleBtn) toggleBtn.classList.remove('open');
 }
