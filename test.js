@@ -3748,6 +3748,135 @@ async function runTests() {
     paneExclusion.reopened === true && paneExclusion.closedAfter === false,
     JSON.stringify(paneExclusion));
 
+  // ===================== COMMENT ON TEXT SELECTED IN THE DESCRIPTION =====================
+
+  // Select a passage in the description pane and the quote icon appears; the
+  // click quotes that passage into the PR comment dialog.
+  const descQuote = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      currentPrNumber = 424242;
+      currentPrBody = 'The first passage to quote.';
+      reviewBody.value = '';
+      openPrDescDropdown();
+      const pane = document.getElementById('pr-desc-dropdown');
+      const textNode = pane.querySelector('.pr-desc-content p').firstChild;
+      const range = document.createRange();
+      range.setStart(textNode, 4);
+      range.setEnd(textNode, 'The first passage to quote.'.length - 1);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      await sleep(30);
+      const btn = document.getElementById('desc-quote-btn');
+      const before = {
+        visible: !!btn && btn.classList.contains('visible'),
+        title: btn ? btn.title : '',
+        left: btn ? btn.style.left : '',
+        top: btn ? btn.style.top : '',
+        selected: String(sel.toString()),
+        outsidePane: btn ? !pane.contains(btn) : false
+      };
+      btn.click();
+      await sleep(30);
+      return {
+        before,
+        body: reviewBody.value,
+        caret: reviewBody.selectionStart,
+        dialogOpen: document.getElementById('pr-comment-panel').classList.contains('open'),
+        paneClosed: !document.querySelector('#pr-desc-dropdown.open'),
+        btnHidden: !btn.classList.contains('visible'),
+        addEnabled: !document.getElementById('pr-comment-add').disabled
+      };
+    })()
+  `);
+  assert('A passage selected in the description shows the quote icon',
+    descQuote.before.visible && descQuote.before.selected === 'first passage to quote',
+    JSON.stringify(descQuote.before));
+  assert('The quote icon carries a tooltip and is placed in the window',
+    descQuote.before.title === 'Comment on this text' &&
+      /^\d+px$/.test(descQuote.before.left) && /^\d+px$/.test(descQuote.before.top) &&
+      descQuote.before.outsidePane,
+    JSON.stringify(descQuote.before));
+  assert('Clicking it quotes the passage into the PR comment and opens the dialog',
+    descQuote.body === '> first passage to quote\n\n' &&
+      descQuote.dialogOpen && descQuote.paneClosed && descQuote.btnHidden,
+    JSON.stringify(descQuote));
+  assert('The caret lands after the quote and the comment is ready to add',
+    descQuote.caret === descQuote.body.length && descQuote.addEnabled,
+    `caret: ${descQuote.caret}, body length: ${descQuote.body.length}`);
+
+  // A selection outside the pane is ignored, and closing the pane takes a
+  // showing button away with it.
+  const descQuoteScope = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      const btn = document.getElementById('desc-quote-btn');
+      const pane = document.getElementById('pr-desc-dropdown');
+      const select = (node, from, to) => {
+        const range = document.createRange();
+        range.setStart(node, from);
+        range.setEnd(node, to);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+      };
+      const outside = document.createElement('span');
+      outside.textContent = 'outside the description';
+      document.body.appendChild(outside);
+      currentPrNumber = 424243;
+      currentPrBody = 'Body for the scope test.';
+      openPrDescDropdown();
+      select(outside.firstChild, 0, 7);
+      await sleep(30);
+      const shownForOutside = btn.classList.contains('visible');
+      select(pane.querySelector('.pr-desc-content p').firstChild, 0, 4);
+      await sleep(30);
+      const shownInPane = btn.classList.contains('visible');
+      pane.dispatchEvent(new Event('scroll'));
+      const afterScroll = btn.classList.contains('visible');
+      select(pane.querySelector('.pr-desc-content p').firstChild, 0, 4);
+      await sleep(30);
+      closePrDescDropdown();
+      const afterClose = btn.classList.contains('visible');
+      outside.remove();
+      return { shownForOutside, shownInPane, afterScroll, afterClose };
+    })()
+  `);
+  assert('A selection outside the description shows no quote icon',
+    descQuoteScope.shownForOutside === false, JSON.stringify(descQuoteScope));
+  assert('Scrolling or closing the pane hides the quote icon',
+    descQuoteScope.shownInPane === true && descQuoteScope.afterScroll === false &&
+      descQuoteScope.afterClose === false,
+    JSON.stringify(descQuoteScope));
+
+  // An existing review body keeps its text and the quote follows it; a click
+  // with nothing selected does nothing at all.
+  const descQuoteAppend = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      reviewBody.value = 'Existing review note.';
+      appendQuoteToReviewBody('a quoted line');
+      const appended = reviewBody.value;
+      document.getElementById('pr-comment-panel').classList.remove('open');
+      reviewBody.value = 'Untouched';
+      window.getSelection().removeAllRanges();
+      quoteSelectionIntoPrComment();
+      return {
+        appended,
+        afterEmptyClick: reviewBody.value,
+        dialogOpen: document.getElementById('pr-comment-panel').classList.contains('open')
+      };
+    })()
+  `);
+  assert('A quote is appended after the existing review body',
+    descQuoteAppend.appended === 'Existing review note.\n\n> a quoted line\n\n',
+    JSON.stringify(descQuoteAppend.appended));
+  assert('A click with nothing selected changes nothing',
+    descQuoteAppend.afterEmptyClick === 'Untouched' && descQuoteAppend.dialogOpen === false,
+    JSON.stringify(descQuoteAppend));
+
   // And the other way round: opening the description closes the open pane back
   const paneExclusionReverse = await mainWindow.webContents.executeJavaScript(`
     (() => {

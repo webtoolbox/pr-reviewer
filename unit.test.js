@@ -6567,6 +6567,99 @@ describe('One pane at a time', () => {
   });
 });
 
+// ── Comment on text selected in the PR description ──
+
+describe('Quote a passage selected in the PR description', () => {
+  let rendererSource, htmlSource, quoteSrc, formatQuoteBlock;
+
+  beforeAll(() => {
+    rendererSource = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+    htmlSource = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+    const start = rendererSource.indexOf('function descQuoteSelection()');
+    // Up to the next section, so the button wiring is included
+    quoteSrc = rendererSource.substring(
+      start,
+      rendererSource.indexOf('// ===================== BEFORE/AFTER IMAGE COMPARISON', start)
+    );
+    // The quote builder is pure, so it can be exercised directly
+    formatQuoteBlock = new Function('text',
+      rendererSource.substring(
+        rendererSource.indexOf('function formatQuoteBlock(text)'),
+        rendererSource.indexOf('function appendQuoteToReviewBody(text)')
+      ) + '\nreturn formatQuoteBlock(text);'
+    );
+  });
+
+  test('the icon is in the markup, hidden until a passage is selected', () => {
+    expect(htmlSource).toContain('id="desc-quote-btn"');
+    expect(htmlSource).toContain('title="Comment on this text"');
+    const css = htmlSource.substring(htmlSource.indexOf('#desc-quote-btn {'),
+      htmlSource.indexOf('#desc-quote-btn.visible'));
+    expect(css).toContain('display: none');
+    // Fixed to the viewport: inside the pane, the pane's own overflow clips it
+    expect(css).toContain('position: fixed');
+    expect(css).toContain('user-select: none');
+    expect(htmlSource).toContain('#desc-quote-btn.visible { display: flex; }');
+  });
+
+  test('only a selection inside the OPEN description pane counts', () => {
+    expect(quoteSrc).toContain("if (!dropdown || !dropdown.classList.contains('open')) return null;");
+    expect(quoteSrc).toContain('if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;');
+    // A selection in the diff or a comment box is not this feature's business
+    expect(quoteSrc).toContain('if (!dropdown.contains(range.commonAncestorContainer)) return null;');
+  });
+
+  test('the button follows the selection and stays inside the window', () => {
+    expect(quoteSrc).toContain("document.addEventListener('selectionchange', updateDescQuoteButton);");
+    const fn = quoteSrc.substring(quoteSrc.indexOf('function updateDescQuoteButton()'));
+    expect(fn).toContain("btn.classList.add('visible');");
+    // Hung off the END of the selection, clamped to the window on both axes
+    expect(quoteSrc).toContain('const rect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();');
+    expect(fn).toContain('Math.min(left, window.innerWidth - size - 6)');
+    expect(fn).toContain('Math.max(6, sel.rect.top - size - 6)');
+  });
+
+  test('a click quotes the passage into the PR comment and opens the dialog', () => {
+    const fn = quoteSrc.substring(quoteSrc.indexOf('function quoteSelectionIntoPrComment()'));
+    expect(fn).toContain('appendQuoteToReviewBody(text);');
+    expect(fn).toContain('openPrCommentDialog();');
+    // Caret after the quote, so typing continues under it
+    expect(fn).toContain('reviewBody.setSelectionRange(end, end);');
+    // mousedown would drop the selection before click fires
+    expect(quoteSrc).toContain("descQuoteBtn.addEventListener('mousedown', (e) => e.preventDefault());");
+    // and the click must not read as a click outside the pane
+    expect(rendererSource).toContain("!e.target.closest('#desc-quote-btn')");
+  });
+
+  test('the quote reaches the review body the way a keystroke does', () => {
+    const fn = quoteSrc.substring(quoteSrc.indexOf('function appendQuoteToReviewBody(text)'));
+    expect(fn).toContain("reviewBody.dispatchEvent(new Event('input', { bubbles: true }));");
+  });
+
+  test('closing or scrolling the pane takes the button away', () => {
+    const closeSrc = rendererSource.substring(
+      rendererSource.indexOf('function closePrDescDropdown()'),
+      rendererSource.indexOf('function closeToolbarPanesForPrDesc()')
+    );
+    expect(closeSrc).toContain('hideDescQuoteButton();');
+    const openSrc = rendererSource.substring(
+      rendererSource.indexOf('function openPrDescDropdown()'),
+      rendererSource.indexOf('function togglePrDescDropdown()')
+    );
+    expect(openSrc).toContain("dropdown.addEventListener('scroll', hideDescQuoteButton);");
+    expect(openSrc).toContain('hideDescQuoteButton();');
+  });
+
+  test('every selected line is quoted', () => {
+    expect(formatQuoteBlock('one line')).toBe('> one line');
+    expect(formatQuoteBlock('first\nsecond')).toBe('> first\n> second');
+    expect(formatQuoteBlock('  spaced  \nlast  ')).toBe('> spaced\n> last');
+    // Nothing selected, nothing to quote
+    expect(formatQuoteBlock('')).toBe('');
+    expect(formatQuoteBlock('   \n  ')).toBe('');
+  });
+});
+
 // ── Rules come from the PR's repo ──
 
 describe('Rules target the reviewed PR repo (main process)', () => {
