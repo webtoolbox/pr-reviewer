@@ -1058,6 +1058,21 @@
     #pr-desc-dropdown::-webkit-scrollbar-thumb { background: #30363d; border-radius: 3px; }
     #pr-desc-dropdown::-webkit-scrollbar-track { background: #161b22; }
 
+    /* Comment-on-selection button: appears over a passage selected in the PR
+       description and quotes it into the PR comment. Fixed to the viewport
+       (not the pane) so the pane's own scrolling cannot clip it. */
+    #desc-quote-btn {
+      display: none; position: fixed; z-index: 2001;
+      width: 28px; height: 28px; padding: 0; border-radius: 9999px;
+      align-items: center; justify-content: center;
+      background: #1f6feb; border: 1px solid #1f6feb; color: #ffffff;
+      cursor: pointer; box-shadow: 0 4px 12px rgba(0,0,0,0.45);
+      user-select: none; -webkit-user-select: none;
+    }
+    #desc-quote-btn.visible { display: flex; }
+    #desc-quote-btn:hover { background: #388bfd; border-color: #388bfd; }
+    #desc-quote-btn svg { display: block; pointer-events: none; }
+
     /* Rendered markdown content — shared by the PR description dropdown
        (.pr-desc-content) and the AI chat bubbles (.ai-md) */
     .pr-desc-content { font-size: 14px; color: #c9d1d9; line-height: 1.6; }
@@ -2138,6 +2153,8 @@
       #pr-comment-panel .pr-comment-footer #pr-comment-add { background: #2da44e; border-color: #2da44e; color: #ffffff; }
       #pr-comment-panel .pr-comment-footer #pr-comment-add:hover { background: #218838; }
       #pr-comment-backdrop { background: rgba(140, 149, 159, 0.45); }
+      #desc-quote-btn { background: #0969da; border-color: #0969da; color: #ffffff; }
+      #desc-quote-btn:hover { background: #0a5fbf; border-color: #0a5fbf; }
 
       /* Review buttons container */
       #review-body-container { background: #f6f8fa; border-top: 1px solid #d0d7de; }
@@ -2233,6 +2250,9 @@
         <circle cx="15.5" cy="12" r="0.6" fill="currentColor" stroke="none"/>
         <path d="M8 16h8"/>
       </svg>
+    </button>
+    <button id="desc-quote-btn" title="Comment on this text" aria-label="Comment on this text">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/><path d="M8 9h8M8 13h5"/></svg>
     </button>
     <div id="pr-comment-backdrop"></div>
     <div id="pr-comment-panel">
