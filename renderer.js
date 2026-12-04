@@ -6816,6 +6816,10 @@ function hideDescQuoteButton() {
 function updateDescQuoteButton() {
   const btn = document.getElementById('desc-quote-btn');
   if (!btn) return;
+  // The Add PR Comment dialog owns the screen while it is open (and sits under
+  // this button), so no selection counts while it is up.
+  const panel = document.getElementById('pr-comment-panel');
+  if (panel && panel.classList.contains('open')) { hideDescQuoteButton(); return; }
   const sel = descQuoteSelection();
   if (!sel) { hideDescQuoteButton(); return; }
   descQuoteText = sel.text;
@@ -6843,27 +6847,35 @@ function formatQuoteBlock(text) {
     .map(line => '> ' + line.replace(/\s+$/, '')).join('\n');
 }
 
-// Append a quoted passage to the review body and let the app know it changed.
-// Dispatching the same event a keystroke produces is what keeps the draft
-// autosave, the All Comments panel and the dialog's Add button in step.
-function appendQuoteToReviewBody(text) {
+// Put a quoted passage at the TOP of the review body — the reviewer's own words
+// then read as a reply to it — and let the app know the box changed. Dispatching
+// the same event a keystroke produces is what keeps the draft autosave, the All
+// Comments panel and the dialog's Add button in step.
+function prependQuoteToReviewBody(text) {
   if (!reviewBody) return '';
   const quote = formatQuoteBlock(text);
   if (!quote) return '';
-  const existing = reviewBody.value.replace(/\s+$/, '');
-  reviewBody.value = existing ? `${existing}\n\n${quote}\n\n` : `${quote}\n\n`;
+  const existing = reviewBody.value.trim();
+  reviewBody.value = existing ? `${quote}\n\n${existing}\n` : `${quote}\n\n`;
   reviewBody.dispatchEvent(new Event('input', { bubbles: true }));
   return reviewBody.value;
 }
 
-// Comment on the selected passage: quote it into the PR comment, then hand the
-// reviewer the dialog to type the comment itself.
+// A quote sitting in the dialog's box that has not been added yet: the review
+// body as it was before it, so Cancel can put that back.
+let descQuoteStaged = null;
+
+// Comment on the selected passage: open the Add PR Comment dialog with the
+// passage already quoted in the box. Nothing is added until the reviewer presses
+// Add Comment — Cancel, Escape, the ✕ and the backdrop all put the box back as
+// it was, so a cancelled dialog leaves no pending comment in the list.
 function quoteSelectionIntoPrComment() {
   const sel = descQuoteSelection();
   const text = (sel ? sel.text : descQuoteText).trim();
   hideDescQuoteButton();
-  if (!text) return;
-  appendQuoteToReviewBody(text);
+  if (!text || !reviewBody) return;
+  descQuoteStaged = reviewBody.value;
+  prependQuoteToReviewBody(text);
   openPrCommentDialog();
   // Caret after the quote, so typing continues under it
   setTimeout(() => {
@@ -6872,6 +6884,24 @@ function quoteSelectionIntoPrComment() {
     const end = reviewBody.value.length;
     try { reviewBody.setSelectionRange(end, end); } catch (err) { /* ignore */ }
   }, 0);
+}
+
+// Out of the dialog by anything but Add Comment: the staged quote was never
+// added, so the box goes back to what it held before it.
+function unstageDescQuote() {
+  if (descQuoteStaged === null) return;
+  const before = descQuoteStaged;
+  descQuoteStaged = null;
+  if (reviewBody && reviewBody.value !== before) {
+    reviewBody.value = before;
+    reviewBody.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+
+// Add Comment: keep the box as it stands, staged quote and all.
+function addPrCommentFromDialog() {
+  descQuoteStaged = null;
+  closePrCommentDialog();
 }
 
 if (document.getElementById('desc-quote-btn')) {
@@ -7097,10 +7127,17 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// Close PR desc dropdown on click outside
+// Close PR desc dropdown on click outside. A click inside the Add PR Comment
+// dialog counts as inside: that dialog is opened FROM the pane (a quoted
+// passage), and the reviewer has to land back on the pane when it closes — the
+// Cancel button and the backdrop are outside the pane in the DOM, so without
+// this the dialog dismissing itself took the description away with it.
 document.addEventListener('click', (e) => {
   const dropdown = document.getElementById('pr-desc-dropdown');
   if (dropdown && dropdown.classList.contains('open')) {
+    const dialog = document.getElementById('pr-comment-panel');
+    const backdrop = document.getElementById('pr-comment-backdrop');
+    if (dialog && (dialog.contains(e.target) || (backdrop && e.target === backdrop))) return;
     if (!dropdown.contains(e.target) && !e.target.classList.contains('pr-desc-toggle') && !e.target.closest('.pr-title-text') && !e.target.closest('#desc-quote-btn')) {
       closePrDescDropdown();
     }
@@ -8575,23 +8612,34 @@ const prCommentAdd = document.getElementById('pr-comment-add');
 const prCommentCancel = document.getElementById('pr-comment-cancel');
 const prCommentClose = document.getElementById('pr-comment-close');
 
+// Where the reviewer was when the dialog opened, so closing it lands them back
+// there: the description pane when they quoted a passage out of it, otherwise
+// the comments list whose "+" opened the dialog.
+let prCommentReturnTo = 'comments';
+
 function openPrCommentDialog() {
   if (!prCommentPanel) return;
+  const desc = document.getElementById('pr-desc-dropdown');
+  prCommentReturnTo = (desc && desc.classList.contains('open')) ? 'desc' : 'comments';
   // The comments list reopens when the dialog closes, so the user lands back
-  // on the dropdown they pressed "+" in.
+  // on the dropdown they pressed "+" in. A description pane is left open: the
+  // reviewer keeps the passage they just commented on in front of them.
   closeCommentsPanel();
-  closePrDescDropdown();
+  if (prCommentReturnTo !== 'desc') closePrDescDropdown();
   if (prCommentBackdrop) prCommentBackdrop.classList.add('open');
   prCommentPanel.classList.add('open');
   if (reviewBody) setTimeout(() => reviewBody.focus(), 0);
 }
 
 function closePrCommentDialog() {
+  // Leaving without pressing Add Comment drops a quote that was only staged
+  unstageDescQuote();
   if (prCommentPanel) prCommentPanel.classList.remove('open');
   if (prCommentBackdrop) prCommentBackdrop.classList.remove('open');
   // Back to the comments dropdown (re-renders, so a just-added PR comment
-  // shows up as a pending row right away)
-  if (btnComments && btnComments.style.display !== 'none') openCommentsPanel();
+  // shows up as a pending row right away). The description pane was never
+  // closed, so there is nothing to put back for it.
+  if (prCommentReturnTo === 'comments' && btnComments && btnComments.style.display !== 'none') openCommentsPanel();
 }
 
 if (prCommentPanel) {
@@ -8601,7 +8649,7 @@ if (prCommentPanel) {
   if (prCommentCancel) prCommentCancel.addEventListener('click', closePrCommentDialog);
   if (prCommentClose) prCommentClose.addEventListener('click', closePrCommentDialog);
   if (prCommentBackdrop) prCommentBackdrop.addEventListener('click', closePrCommentDialog);
-  if (prCommentAdd) prCommentAdd.addEventListener('click', closePrCommentDialog);
+  if (prCommentAdd) prCommentAdd.addEventListener('click', addPrCommentFromDialog);
 
   // "Add Comment" stays disabled until there is something to add
   const syncAddDisabled = () => {

@@ -6535,7 +6535,10 @@ describe('One pane at a time', () => {
       ['function openReviewHistoryDropdown()', 400],
       ['async function openPreferences()', 400],
       ['function openShortcutsDialog()', 400],
-      ['function openPrCommentDialog()', 400],
+      // The dialog closes the description pane only when the pane is not what
+      // opened it (a quoted passage keeps it open), so the call sits past the
+      // default window and the check needs the wider one
+      ['function openPrCommentDialog()', 800],
       ['function openCompareSlideshow(index)', 400],
       ['async function runRulesAnalysis(reviewFeedback)', 1600]
     ];
@@ -6570,7 +6573,7 @@ describe('One pane at a time', () => {
 // ── Comment on text selected in the PR description ──
 
 describe('Quote a passage selected in the PR description', () => {
-  let rendererSource, htmlSource, quoteSrc, formatQuoteBlock;
+  let rendererSource, htmlSource, quoteSrc, dialogSrc, formatQuoteBlock;
 
   beforeAll(() => {
     rendererSource = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
@@ -6585,8 +6588,13 @@ describe('Quote a passage selected in the PR description', () => {
     formatQuoteBlock = new Function('text',
       rendererSource.substring(
         rendererSource.indexOf('function formatQuoteBlock(text)'),
-        rendererSource.indexOf('function appendQuoteToReviewBody(text)')
+        rendererSource.indexOf('function prependQuoteToReviewBody(text)')
       ) + '\nreturn formatQuoteBlock(text);'
+    );
+    // The dialog half of the feature lives further down the file
+    dialogSrc = rendererSource.substring(
+      rendererSource.indexOf('function openPrCommentDialog()'),
+      rendererSource.indexOf('async function closePullRequest()')
     );
   });
 
@@ -6632,9 +6640,11 @@ describe('Quote a passage selected in the PR description', () => {
     expect(fn).toContain('Math.max(gap, sel.rect.top - size - gap)');
   });
 
-  test('a click quotes the passage into the PR comment and opens the dialog', () => {
+  test('a click stages the passage into the dialog and opens it', () => {
     const fn = quoteSrc.substring(quoteSrc.indexOf('function quoteSelectionIntoPrComment()'));
-    expect(fn).toContain('appendQuoteToReviewBody(text);');
+    // The box before the quote is kept, so leaving without adding can undo it
+    expect(fn).toContain('descQuoteStaged = reviewBody.value;');
+    expect(fn).toContain('prependQuoteToReviewBody(text);');
     expect(fn).toContain('openPrCommentDialog();');
     // Caret after the quote, so typing continues under it
     expect(fn).toContain('reviewBody.setSelectionRange(end, end);');
@@ -6644,9 +6654,78 @@ describe('Quote a passage selected in the PR description', () => {
     expect(rendererSource).toContain("!e.target.closest('#desc-quote-btn')");
   });
 
+  test('Cancel leaves no comment behind, Add Comment keeps it', () => {
+    // Every way out of the dialog except Add Comment unstages the quote
+    expect(dialogSrc).toContain('if (prCommentCancel) prCommentCancel.addEventListener(\'click\', closePrCommentDialog);');
+    expect(dialogSrc).toContain('if (prCommentClose) prCommentClose.addEventListener(\'click\', closePrCommentDialog);');
+    expect(dialogSrc).toContain('if (prCommentBackdrop) prCommentBackdrop.addEventListener(\'click\', closePrCommentDialog);');
+    expect(dialogSrc).toContain('if (prCommentAdd) prCommentAdd.addEventListener(\'click\', addPrCommentFromDialog);');
+    const closeFn = dialogSrc.substring(dialogSrc.indexOf('function closePrCommentDialog()'),
+      dialogSrc.indexOf('if (prCommentPanel) {'));
+    expect(closeFn).toContain('unstageDescQuote();');
+    // The body goes back to exactly what it held, and the app is told, so the
+    // draft autosave and the pending row in the comments list both follow
+    const unstage = quoteSrc.substring(quoteSrc.indexOf('function unstageDescQuote()'));
+    expect(unstage).toContain('if (reviewBody && reviewBody.value !== before) {');
+    expect(unstage).toContain('reviewBody.value = before;');
+    expect(unstage).toContain("reviewBody.dispatchEvent(new Event('input', { bubbles: true }));");
+    // Add Comment drops the marker first, so the close it triggers cannot undo
+    // the quote that was just added
+    const addFn = quoteSrc.substring(quoteSrc.indexOf('function addPrCommentFromDialog()'));
+    expect(addFn).toContain('descQuoteStaged = null;');
+    expect(addFn).toContain('closePrCommentDialog();');
+    expect(addFn.indexOf('descQuoteStaged = null;')).toBeLessThan(addFn.indexOf('closePrCommentDialog();'));
+    // The pending row in the comments list IS the review body, so an unstaged
+    // body cannot show up as a comment
+    const listSrc = rendererSource.substring(
+      rendererSource.indexOf('function getCombinedCommentList()'),
+      rendererSource.indexOf('function countPendingComments()')
+    );
+    expect(listSrc).toContain("const prText = reviewBody ? reviewBody.value.trim() : '';");
+    expect(listSrc).toContain("if (prText) {");
+  });
+
+  test('the description pane stays open behind the dialog', () => {
+    // Which pane the dialog covered decides where closing it lands the reviewer
+    expect(dialogSrc).toContain("prCommentReturnTo = (desc && desc.classList.contains('open')) ? 'desc' : 'comments';");
+    // A description pane is never closed by the dialog, so it is still there
+    // when the dialog goes away
+    expect(dialogSrc).toContain("if (prCommentReturnTo !== 'desc') closePrDescDropdown();");
+    expect(dialogSrc).toContain("if (prCommentReturnTo === 'comments' && btnComments && btnComments.style.display !== 'none') openCommentsPanel();");
+    // The comments panel closing must not take the pane with it
+    const closeFn = dialogSrc.substring(dialogSrc.indexOf('function closePrCommentDialog()'),
+      dialogSrc.indexOf('if (prCommentPanel) {'));
+    expect(closeFn).not.toContain('closePrDescDropdown()');
+  });
+
+  test('a click inside the dialog is not a click outside the pane', () => {
+    // Cancel, the ✕ and the backdrop all live outside the pane in the DOM; the
+    // outside-click handler has to treat the dialog as inside or dismissing it
+    // closes the description pane the reviewer was reading.
+    const outsideSrc = rendererSource.substring(
+      rendererSource.indexOf('// Close PR desc dropdown on click outside'),
+      rendererSource.indexOf('// Open external links (http/https)')
+    );
+    expect(outsideSrc).toContain("const dialog = document.getElementById('pr-comment-panel');");
+    expect(outsideSrc).toContain('dialog.contains(e.target)');
+    expect(outsideSrc).toContain('backdrop && e.target === backdrop');
+  });
+
+  test('the icon stays away while the dialog is open', () => {
+    const fn = quoteSrc.substring(quoteSrc.indexOf('function updateDescQuoteButton()'),
+      quoteSrc.indexOf('// The passage as markdown quote lines'));
+    expect(fn).toContain("const panel = document.getElementById('pr-comment-panel');");
+    expect(fn).toContain("if (panel && panel.classList.contains('open')) { hideDescQuoteButton(); return; }");
+    // It sits above the dialog (z-index 2001 vs 1100), so it has to be hidden
+    expect(htmlSource.substring(htmlSource.indexOf('#desc-quote-btn {'),
+      htmlSource.indexOf('#desc-quote-btn.visible'))).toContain('z-index: 2001');
+  });
+
   test('the quote reaches the review body the way a keystroke does', () => {
-    const fn = quoteSrc.substring(quoteSrc.indexOf('function appendQuoteToReviewBody(text)'));
+    const fn = quoteSrc.substring(quoteSrc.indexOf('function prependQuoteToReviewBody(text)'));
     expect(fn).toContain("reviewBody.dispatchEvent(new Event('input', { bubbles: true }));");
+    // The passage comes FIRST, so the reviewer's own words read as a reply to it
+    expect(fn).toContain('reviewBody.value = existing ? `${quote}\\n\\n${existing}\\n` : `${quote}\\n\\n`;');
   });
 
   test('closing or scrolling the pane takes the button away', () => {

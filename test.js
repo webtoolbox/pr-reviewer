@@ -3787,15 +3787,18 @@ async function runTests() {
       };
       btn.click();
       await sleep(30);
-      return {
+      const measured = {
         before,
         body: reviewBody.value,
         caret: reviewBody.selectionStart,
         dialogOpen: document.getElementById('pr-comment-panel').classList.contains('open'),
-        paneClosed: !document.querySelector('#pr-desc-dropdown.open'),
+        paneOpen: !!document.querySelector('#pr-desc-dropdown.open'),
         btnHidden: !btn.classList.contains('visible'),
         addEnabled: !document.getElementById('pr-comment-add').disabled
       };
+      // Put the dialog away again so the blocks below start from a clean screen
+      document.getElementById('pr-comment-cancel').click();
+      return measured;
     })()
   `);
   assert('A passage selected in the description shows the quote icon',
@@ -3809,9 +3812,9 @@ async function runTests() {
   assert('A real click reaches the quote icon (topmost at its own centre, outside the review bar)',
     descQuote.before.onTop && descQuote.before.parentIsBody,
     JSON.stringify({ onTop: descQuote.before.onTop, parentIsBody: descQuote.before.parentIsBody }));
-  assert('Clicking it quotes the passage into the PR comment and opens the dialog',
+  assert('Clicking it quotes the passage into the PR comment dialog and opens it',
     descQuote.body === '> first passage to quote\n\n' &&
-      descQuote.dialogOpen && descQuote.paneClosed && descQuote.btnHidden,
+      descQuote.dialogOpen && descQuote.paneOpen && descQuote.btnHidden,
     JSON.stringify(descQuote));
   assert('The caret lands after the quote and the comment is ready to add',
     descQuote.caret === descQuote.body.length && descQuote.addEnabled,
@@ -3862,12 +3865,12 @@ async function runTests() {
       descQuoteScope.afterClose === false,
     JSON.stringify(descQuoteScope));
 
-  // An existing review body keeps its text and the quote follows it; a click
+  // An existing review body keeps its text and the quote goes above it; a click
   // with nothing selected does nothing at all.
   const descQuoteAppend = await mainWindow.webContents.executeJavaScript(`
     (() => {
       reviewBody.value = 'Existing review note.';
-      appendQuoteToReviewBody('a quoted line');
+      prependQuoteToReviewBody('a quoted line');
       const appended = reviewBody.value;
       document.getElementById('pr-comment-panel').classList.remove('open');
       reviewBody.value = 'Untouched';
@@ -3880,12 +3883,85 @@ async function runTests() {
       };
     })()
   `);
-  assert('A quote is appended after the existing review body',
-    descQuoteAppend.appended === 'Existing review note.\n\n> a quoted line\n\n',
+  assert('A quote is prepended above the existing review body',
+    descQuoteAppend.appended === '> a quoted line\n\nExisting review note.\n',
     JSON.stringify(descQuoteAppend.appended));
   assert('A click with nothing selected changes nothing',
     descQuoteAppend.afterEmptyClick === 'Untouched' && descQuoteAppend.dialogOpen === false,
     JSON.stringify(descQuoteAppend));
+
+  // Cancel must leave nothing behind, and the description pane must survive the
+  // dialog (it is where the reviewer was working); Add Comment must keep the
+  // quote. Newlines are built with String.fromCharCode because this code travels
+  // inside a template literal.
+  const descQuoteCancel = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      const NL = String.fromCharCode(10);
+      const isOpen = (sel) => { const el = document.querySelector(sel); return !!(el && el.classList.contains('open')); };
+      currentPrNumber = 424244;
+      currentPrBody = 'Passage for the cancel test.';
+      reviewBody.value = '';
+      openPrDescDropdown();
+      const pane = document.getElementById('pr-desc-dropdown');
+      const node = pane.querySelector('.pr-desc-content p').firstChild;
+      const range = document.createRange();
+      range.setStart(node, 0);
+      range.setEnd(node, 'Passage for the cancel test.'.length);
+      const sel = window.getSelection();
+      const pick = async () => {
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+        await sleep(30);
+      };
+      await pick();
+      document.getElementById('desc-quote-btn').click();
+      await sleep(30);
+      const staged = {
+        body: reviewBody.value,
+        paneOpen: isOpen('#pr-desc-dropdown'),
+        dialogOpen: isOpen('#pr-comment-panel'),
+        btnHidden: !document.getElementById('desc-quote-btn').classList.contains('visible')
+      };
+      document.getElementById('pr-comment-cancel').click();
+      await sleep(30);
+      const afterCancel = {
+        body: reviewBody.value,
+        paneOpen: isOpen('#pr-desc-dropdown'),
+        dialogOpen: isOpen('#pr-comment-panel'),
+        pendingRows: getCombinedCommentList().filter((i) => i.kind === 'pr-pending').length
+      };
+      await pick();
+      document.getElementById('desc-quote-btn').click();
+      await sleep(30);
+      document.getElementById('pr-comment-add').click();
+      await sleep(30);
+      const afterAdd = {
+        body: reviewBody.value,
+        paneOpen: isOpen('#pr-desc-dropdown'),
+        dialogOpen: isOpen('#pr-comment-panel'),
+        pendingRows: getCombinedCommentList().filter((i) => i.kind === 'pr-pending').length
+      };
+      reviewBody.value = '';
+      closePrDescDropdown();
+      return { quote: '> Passage for the cancel test.' + NL + NL, staged, afterCancel, afterAdd };
+    })()
+  `);
+  assert('A quote is only staged, and the description pane stays open behind the dialog',
+    descQuoteCancel.staged.body === descQuoteCancel.quote &&
+      descQuoteCancel.staged.paneOpen && descQuoteCancel.staged.dialogOpen &&
+      descQuoteCancel.staged.btnHidden,
+    JSON.stringify(descQuoteCancel.staged));
+  assert('Cancel puts the review body back and leaves no pending PR comment',
+    descQuoteCancel.afterCancel.body === '' && descQuoteCancel.afterCancel.paneOpen &&
+      !descQuoteCancel.afterCancel.dialogOpen && descQuoteCancel.afterCancel.pendingRows === 0,
+    JSON.stringify(descQuoteCancel.afterCancel));
+  assert('Add Comment keeps the quote, and the pane is still there after it closes',
+    descQuoteCancel.afterAdd.body === descQuoteCancel.quote &&
+      descQuoteCancel.afterAdd.paneOpen && !descQuoteCancel.afterAdd.dialogOpen &&
+      descQuoteCancel.afterAdd.pendingRows === 1,
+    JSON.stringify(descQuoteCancel.afterAdd));
 
   // And the other way round: opening the description closes the open pane back
   const paneExclusionReverse = await mainWindow.webContents.executeJavaScript(`
