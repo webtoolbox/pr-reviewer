@@ -6625,7 +6625,14 @@ function openPrDescDropdown() {
     dropdown = document.createElement('div');
     dropdown.id = 'pr-desc-dropdown';
     document.body.appendChild(dropdown);
+    // Scrolling moves the text out from under the quote button, whose position
+    // is fixed to the viewport — a stale position would leave it floating over
+    // unrelated text. Bound once here: the element outlives its content.
+    dropdown.addEventListener('scroll', hideDescQuoteButton);
   }
+  // The content is about to be replaced, so any selection it held and the
+  // button that went with it are gone
+  hideDescQuoteButton();
 
   // Render markdown with sanitization (strip raw HTML from PR body to prevent XSS)
   const body = currentPrBody || '';
@@ -6745,6 +6752,8 @@ function closePrDescDropdown() {
     dropdown.style.maxHeight = '';
     dropdown.style.overflow = '';
   }
+  // The quote button belongs to the pane: nothing to select once it is closed
+  hideDescQuoteButton();
   const toggleBtn = document.querySelector('.pr-desc-toggle');
   if (toggleBtn) toggleBtn.classList.remove('open');
 }
@@ -6757,6 +6766,123 @@ function closeToolbarPanesForPrDesc() {
   if (typeof closeFileFilterDropdown === 'function') closeFileFilterDropdown();
   if (typeof closeCommitsPanel === 'function') closeCommitsPanel();
   if (typeof closeCommentsPanel === 'function') closeCommentsPanel();
+}
+
+// ===================== COMMENT ON TEXT SELECTED IN THE DESCRIPTION =====================
+// Select a passage in the description pane and an icon appears over it. Click it
+// and the Add PR Comment dialog opens with the passage already quoted, so the
+// reviewer only types what they have to say about it. The quote lands in
+// #review-body — the box submitReview() sends as the review body, and which the
+// All Comments panel already shows as the pending PR comment.
+
+// The passage the last selection produced. Kept so a click that collapses the
+// selection still quotes the text the button was shown for.
+let descQuoteText = '';
+
+// The passage selected inside the OPEN description pane, with the rect to hang
+// the button off; null when there is nothing to quote. A selection anywhere else
+// (the diff, a comment box) is none of this feature's business.
+function descQuoteSelection() {
+  try {
+    const dropdown = document.getElementById('pr-desc-dropdown');
+    if (!dropdown || !dropdown.classList.contains('open')) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    // commonAncestorContainer can be a text node; contains() takes any node
+    if (!dropdown.contains(range.commonAncestorContainer)) return null;
+    const text = String(sel.toString()).trim();
+    if (!text) return null;
+    // A multi-line selection has one rect per line: the LAST is the end of the
+    // selection, which is where the button belongs.
+    const rects = range.getClientRects();
+    const rect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height)) return null;
+    return { text, rect };
+  } catch (err) {
+    return null;
+  }
+}
+
+function hideDescQuoteButton() {
+  descQuoteText = '';
+  const btn = document.getElementById('desc-quote-btn');
+  if (btn) btn.classList.remove('visible');
+}
+
+// Show and position the button for the current selection, or hide it when there
+// is nothing quotable. Driven by selectionchange, so a mouse drag and
+// shift+arrows both work.
+function updateDescQuoteButton() {
+  const btn = document.getElementById('desc-quote-btn');
+  if (!btn) return;
+  const sel = descQuoteSelection();
+  if (!sel) { hideDescQuoteButton(); return; }
+  descQuoteText = sel.text;
+  btn.classList.add('visible');
+  const size = 28;
+  // Hung off the end of the selection, pulled back inside the window on both
+  // axes so a passage selected at an edge keeps its button reachable.
+  let left = sel.rect.right - size;
+  let top = sel.rect.bottom + 6;
+  left = Math.max(6, Math.min(left, window.innerWidth - size - 6));
+  if (top + size > window.innerHeight - 6) top = Math.max(6, sel.rect.top - size - 6);
+  btn.style.left = `${Math.round(left)}px`;
+  btn.style.top = `${Math.round(top)}px`;
+}
+
+// The passage as markdown quote lines. Every line gets its own "> " so a
+// multi-line passage stays one quote. Empty input yields no quote at all.
+function formatQuoteBlock(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return '';
+  return trimmed.split('\n')
+    .map(line => '> ' + line.replace(/\s+$/, '')).join('\n');
+}
+
+// Append a quoted passage to the review body and let the app know it changed.
+// Dispatching the same event a keystroke produces is what keeps the draft
+// autosave, the All Comments panel and the dialog's Add button in step.
+function appendQuoteToReviewBody(text) {
+  if (!reviewBody) return '';
+  const quote = formatQuoteBlock(text);
+  if (!quote) return '';
+  const existing = reviewBody.value.replace(/\s+$/, '');
+  reviewBody.value = existing ? `${existing}\n\n${quote}\n\n` : `${quote}\n\n`;
+  reviewBody.dispatchEvent(new Event('input', { bubbles: true }));
+  return reviewBody.value;
+}
+
+// Comment on the selected passage: quote it into the PR comment, then hand the
+// reviewer the dialog to type the comment itself.
+function quoteSelectionIntoPrComment() {
+  const sel = descQuoteSelection();
+  const text = (sel ? sel.text : descQuoteText).trim();
+  hideDescQuoteButton();
+  if (!text) return;
+  appendQuoteToReviewBody(text);
+  openPrCommentDialog();
+  // Caret after the quote, so typing continues under it
+  setTimeout(() => {
+    if (!reviewBody) return;
+    reviewBody.focus();
+    const end = reviewBody.value.length;
+    try { reviewBody.setSelectionRange(end, end); } catch (err) { /* ignore */ }
+  }, 0);
+}
+
+if (document.getElementById('desc-quote-btn')) {
+  const descQuoteBtn = document.getElementById('desc-quote-btn');
+  // mousedown would move the caret and drop the selection before click fires
+  descQuoteBtn.addEventListener('mousedown', (e) => e.preventDefault());
+  descQuoteBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    quoteSelectionIntoPrComment();
+  });
+  document.addEventListener('selectionchange', updateDescQuoteButton);
+  // The button is positioned in viewport coordinates, so a resize would leave
+  // it pointing at nothing
+  window.addEventListener('resize', hideDescQuoteButton);
 }
 
 // ===================== BEFORE/AFTER IMAGE COMPARISON =====================
@@ -6972,7 +7098,7 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('click', (e) => {
   const dropdown = document.getElementById('pr-desc-dropdown');
   if (dropdown && dropdown.classList.contains('open')) {
-    if (!dropdown.contains(e.target) && !e.target.classList.contains('pr-desc-toggle') && !e.target.closest('.pr-title-text')) {
+    if (!dropdown.contains(e.target) && !e.target.classList.contains('pr-desc-toggle') && !e.target.closest('.pr-title-text') && !e.target.closest('#desc-quote-btn')) {
       closePrDescDropdown();
     }
   }
