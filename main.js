@@ -4565,7 +4565,16 @@ ipcMain.handle('propose-rules', async (event, data = {}) => {
   const repo = target.name;
   log('INFO', `[propose-rules] Rules repo: ${target.key}`);
   
-  const feedbackText = feedback.map(f => `- [${f.file}${f.line ? ` line ${f.line}` : ''}] ${f.text}`).join('\n');
+  // Each item may carry the code it was made on (`code`, a snippet of that
+  // file's change). The analysis used to get the comment text alone — a sentence
+  // and a file:line — and proposed vague rules from it, so the change itself is
+  // handed over too.
+  const feedbackText = feedback.map(f => {
+    const head = `- [${f.file}${f.line ? ` line ${f.line}` : ''}] ${f.text}`;
+    if (!f.code) return head;
+    const code = String(f.code).split('\n').map(l => '    ' + l).join('\n');
+    return `${head}\n  Code under review (unified diff around that line; "+" added, "-" removed, leading space unchanged):\n${code}`;
+  }).join('\n\n');
   
   // Build the referenced files section
   let referencedFilesText = '';
@@ -4594,6 +4603,7 @@ Analyze the feedback. For each piece of feedback:
    - If an existing rule is too vague, too narrow, or only partially covers it, propose a MODIFICATION of that rule (type: "modify") that strengthens/generalizes it enough to prevent the feedback. A rule you can interpret either way is NOT sufficient coverage.
 2. Recommend which file it belongs in (AGENTS.md for general rules, or the appropriate referenced file for language-specific rules).
 3. Rules must be GENERALIZED — they must prevent the whole class of issue, not just this one PR. Avoid naming specific files, functions, or line numbers. Avoid describing a single specific situation (e.g. a method used in a condition and again in its output); capture the underlying principle instead.
+4. Ground every rule in the code shown with the feedback. That snippet is the change the reviewer objected to, and it is the evidence for what the rule must prevent — read it before deciding that no existing rule covers the issue. A rule that only restates the comment without naming the practice the code should have followed is not good enough.
 
 IMPORTANT: Your entire response MUST be ONLY a valid JSON object. No markdown, no explanation, no text before or after. Just the raw JSON object:
 {"proposedRules": [{"rule": "...", "file": "path/to/file.md", "reason": "brief reason", "type": "new", "existingRule": ""}], "availableFiles": ["AGENTS.md", ".github/instructions/perl.instructions.md", ...]}

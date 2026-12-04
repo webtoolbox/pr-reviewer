@@ -3831,7 +3831,8 @@ describe('Rules dialog auto-advance fix', () => {
     const submitEnd = rendererSource.indexOf('\n}\n', submitStart + 100);
     const submitSrc = rendererSource.substring(submitStart, submitEnd + 2);
     // Rules analysis should run in background, not block auto-advance
-    expect(submitSrc).toContain('showRulesDialog(feedback, { repo: currentRepoKey, repoPath: currentRepoPath })');
+    expect(submitSrc).toContain('showRulesDialog(items, rulesTarget)');
+    expect(submitSrc).toContain('attachFeedbackCodeContext(feedback, contextSnap)');
     expect(submitSrc).toContain('.catch(');
     // Should NOT await showRulesDialog
     expect(submitSrc).not.toContain('await showRulesDialog');
@@ -6643,7 +6644,118 @@ describe('Rules target the reviewed PR repo (renderer)', () => {
   });
 
   test('the submit path passes the reviewed PR repo in', () => {
-    expect(rendererSource).toContain('showRulesDialog(feedback, { repo: currentRepoKey, repoPath: currentRepoPath })');
+    expect(rendererSource).toContain('const rulesTarget = { repo: currentRepoKey, repoPath: currentRepoPath };');
+    expect(rendererSource).toContain('showRulesDialog(items, rulesTarget)');
+  });
+
+  // The analysis gets the reviewer's comment AND the code it was made on: comment
+  // text alone is a sentence plus a file:line, which is how vague rules happen.
+  describe('rules feedback carries the code the comment was made on', () => {
+    const diff = [
+      'diff --git a/lib/Cache/Sub.pl b/lib/Cache/Sub.pl',
+      'index 111..222 100644',
+      '--- a/lib/Cache/Sub.pl',
+      '+++ b/lib/Cache/Sub.pl',
+      '@@ -1,6 +1,7 @@',
+      ' package Cache::Sub;',
+      ' ',
+      ' sub cache_key {',
+      '   my ($self) = @_;',
+      '-  return $self->{key};',
+      '+  my $prefix = $self->{prefix} || "default";',
+      '+  return "$prefix:" . $self->{key};',
+      ' }',
+      'diff --git a/config/app.json b/config/app.json',
+      'index 333..444 100644',
+      '--- a/config/app.json',
+      '+++ b/config/app.json',
+      '@@ -3,3 +3,3 @@',
+      ' {',
+      '-  "debug": true,',
+      '+  "debug": false,',
+      ' }'
+    ].join('\n');
+    // Built lazily: the describe body runs before beforeAll reads rendererSource.
+    const snippet = (line, side, text = diff) => new Function('FEEDBACK_SNIPPET_CAP',
+      `return (${extractFunctionBody(rendererSource, 'snippetAroundLine')})`)(80)(text, line, side);
+    const section = (file) => new Function(
+      `return (${extractFunctionBody(rendererSource, 'fileDiffSection')})`)()(diff, file);
+
+    test('the snippet is the hunk around the commented line, with its neighbours', () => {
+      const out = snippet(6, 'RIGHT');
+      expect(out).toContain('my $prefix = $self->{prefix} || "default";');
+      expect(out).toContain('-  return $self->{key};');
+      expect(out).toContain('@@ -1,6 +1,7 @@');
+      // Neighbouring lines of the same hunk come with it — that is the context
+      expect(out).toContain('sub cache_key {');
+      expect(out).toContain('package Cache::Sub;');
+      // ...but another file's change in the same diff does not
+      expect(out).not.toContain('app.json');
+    });
+
+    test('a removed line is found on the left side, an added line on the right', () => {
+      expect(snippet(5, 'LEFT')).toContain('-  return $self->{key};');
+      expect(snippet(7, 'RIGHT')).toContain('return "$prefix:" . $self->{key};');
+    });
+
+    test('the commented line wins over the same number as context later in the diff', () => {
+      // Line 5 is removed in the first file and is also an unchanged context line
+      // in the second: taking the last match (or the context one) would hand the
+      // analysis another file's hunk.
+      const out = snippet(5, 'LEFT');
+      expect(out).toContain('-  return $self->{key};');
+      expect(out).not.toContain('app.json');
+    });
+
+    test('a line the diff does not show still hands over the file change', () => {
+      // What the caller passes for a file-level comment or a fetch that failed:
+      // one file's section, so the fallback can never leak another file's change.
+      const out = snippet(9999, 'RIGHT', section('lib/Cache/Sub.pl'));
+      expect(out).toContain('@@ -1,6 +1,7 @@');
+      expect(out).toContain('sub cache_key {');
+      expect(out).not.toContain('app.json');
+    });
+
+    test('a huge hunk is capped and centred on the commented line', () => {
+      const big = ['diff --git a/big.js b/big.js', '--- a/big.js', '+++ b/big.js', '@@ -1,400 +1,400 @@']
+        .concat(Array.from({ length: 400 }, (_, i) => `+  line ${i + 1}`))
+        .join('\n');
+      const out = snippet(300, 'RIGHT', big);
+      const lines = out.split('\n');
+      expect(lines.length).toBeLessThanOrEqual(80);
+      expect(out).toContain('+  line 300');
+      expect(out).toContain('... (earlier lines of this hunk omitted)');
+      expect(out).toContain('... (later lines of this hunk omitted)');
+    });
+
+    test('the file section is the only part of the PR diff handed over', () => {
+      expect(section('lib/Cache/Sub.pl')).toContain('sub cache_key {');
+      expect(section('lib/Cache/Sub.pl')).not.toContain('app.json');
+      expect(section('config/app.json')).toContain('"debug": false,');
+      expect(section('not/in/this/diff.pl')).toBe('');
+    });
+
+    test('the submit path asks for MORE context lines than the on-screen diff has', () => {
+      const attachSrc = extractFunctionBody(rendererSource, 'attachFeedbackCodeContext');
+      expect(attachSrc).toContain('contextLines: FEEDBACK_CONTEXT_LINES');
+      expect(attachSrc).toContain('baseSha: snap.baseSha');
+      expect(attachSrc).toContain('sinceReviewRef: snap.sinceReviewRef');
+      // Falls back to the loaded diff when the fetch is unavailable or fails
+      expect(attachSrc).toContain("fileDiffSection(snap.diffContent || '', file)");
+      expect(attachSrc).toContain('snippetAroundLine(');
+      const constSrc = rendererSource.match(/const FEEDBACK_CONTEXT_LINES = (\d+);/);
+      expect(constSrc).not.toBeNull();
+      expect(parseInt(constSrc[1], 10)).toBeGreaterThan(5); // appConfig.contextLines default
+    });
+
+    test('propose-rules puts the code in the prompt', () => {
+      const mainSrc = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+      const start = mainSrc.indexOf("ipcMain.handle('propose-rules'");
+      const body = mainSrc.substring(start, start + 3500);
+      expect(body).toContain('if (!f.code) return head;');
+      expect(body).toContain('Code under review (unified diff around that line');
+      expect(body).toContain('Ground every rule in the code shown with the feedback');
+    });
   });
 
   test('saving reuses the snapshot, so auto-advance cannot redirect the write', () => {

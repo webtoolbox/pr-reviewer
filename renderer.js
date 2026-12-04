@@ -2705,6 +2705,134 @@ function updateFileCommentCount(fileName) {
   });
 }
 
+// ===================== RULES-ANALYSIS CODE CONTEXT =====================
+// The rules analysis is hand-fed text: the reviewer's comment plus the code it
+// was made on. Comment text alone (a sentence and a file:line) produced vague
+// rules, so every comment carries the change it is about.
+
+// The diff on screen only holds the app's default context lines, so each
+// commented file is re-diffed with more before the snippet is taken.
+const FEEDBACK_CONTEXT_LINES = 25;
+const FEEDBACK_SNIPPET_CAP = 80; // lines handed over per comment
+
+// The section of a multi-file unified diff that belongs to `file`.
+function fileDiffSection(diffText, file) {
+  if (!diffText || !file) return '';
+  const out = [];
+  let inFile = false;
+  for (const line of diffText.split('\n')) {
+    if (line.startsWith('diff --git')) {
+      const m = line.match(/ b\/(.+)$/);
+      const path = m ? m[1] : '';
+      inFile = !!path && (path === file || path.endsWith('/' + file) || file.endsWith('/' + path));
+      if (inFile) out.push(line);
+      continue;
+    }
+    if (inFile) out.push(line);
+  }
+  return out.join('\n');
+}
+
+// Slice the change around `line` out of a unified diff: the hunk holding it,
+// capped at FEEDBACK_SNIPPET_CAP lines centred on the target. When there is no
+// usable line (a file-level comment, or a line this diff does not show) the head
+// of the diff is handed over instead — still the file's change, not nothing.
+function snippetAroundLine(diffText, line, side) {
+  if (!diffText) return '';
+  const lines = diffText.split('\n');
+  const wantLeft = side === 'LEFT';
+  const isMeta = (l) => l.startsWith('diff --git') || l.startsWith('index ') ||
+    l.startsWith('--- ') || l.startsWith('+++ ') || l.startsWith('old mode') ||
+    l.startsWith('new mode') || l.startsWith('similarity index') ||
+    l.startsWith('rename from') || l.startsWith('rename to');
+  const hunks = [];
+  let cur = null;
+  let left = 0, right = 0;
+  // A line the row actually added/removed wins over the same number appearing as
+  // unchanged context, and the first match wins over any later one, so a later
+  // hunk cannot hijack the snippet with a context line.
+  let exact = -1, context = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.startsWith('@@')) {
+      const m = l.match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      cur = { start: i, end: i, header: l };
+      hunks.push(cur);
+      if (m) { left = parseInt(m[1], 10); right = parseInt(m[2], 10); }
+      continue;
+    }
+    if (isMeta(l)) { cur = null; continue; }
+    if (!cur) continue;
+    if (l.startsWith('-')) {
+      if (wantLeft && line === left && exact === -1) exact = i;
+      left++;
+    } else if (l.startsWith('+')) {
+      if (!wantLeft && line === right && exact === -1) exact = i;
+      right++;
+    } else if (l.startsWith('\\')) {
+      // "\ No newline at end of file" — counts for neither side
+    } else {
+      if (line === left && line === right && context === -1) context = i;
+      left++; right++;
+    }
+    cur.end = i;
+  }
+  const target = exact !== -1 ? exact : context;
+
+  if (target === -1) {
+    return lines.length <= FEEDBACK_SNIPPET_CAP
+      ? diffText.trim()
+      : lines.slice(0, FEEDBACK_SNIPPET_CAP).join('\n') + '\n... (rest of the diff omitted)';
+  }
+  const hunk = hunks.find(h => target >= h.start && target <= h.end);
+  if (!hunk) return '';
+  if ((hunk.end - hunk.start + 1) <= FEEDBACK_SNIPPET_CAP) {
+    return lines.slice(hunk.start, hunk.end + 1).join('\n');
+  }
+  const body = FEEDBACK_SNIPPET_CAP - 3; // room for the hunk header and both cut markers
+  const half = Math.floor(body / 2);
+  let from = Math.max(hunk.start + 1, target - half);
+  let to = Math.min(hunk.end, from + body - 1);
+  from = Math.max(hunk.start + 1, to - body + 1);
+  const out = [hunk.header];
+  if (from > hunk.start + 1) out.push('... (earlier lines of this hunk omitted)');
+  for (let i = from; i <= to; i++) out.push(lines[i]);
+  if (to < hunk.end) out.push('... (later lines of this hunk omitted)');
+  return out.join('\n');
+}
+
+// Fetch each commented file's change with more context lines than the on-screen
+// diff carries, then slice it around the commented line. Fire-and-forget from
+// submitReview: one failed fetch falls back to the diff already on screen and
+// never blocks the others. `snap` must be captured synchronously by the caller —
+// auto-advance moves the PR globals while this runs.
+async function attachFeedbackCodeContext(items, snap) {
+  const files = [...new Set(items.map(i => i.file).filter(Boolean))];
+  const perFile = new Map();
+  await Promise.all(files.map(async (file) => {
+    let text = null;
+    if (snap.repoPath && window.electronAPI.expandDiffContext) {
+      try {
+        const res = await window.electronAPI.expandDiffContext({
+          repoPath: snap.repoPath,
+          filePath: file,
+          contextLines: FEEDBACK_CONTEXT_LINES,
+          baseSha: snap.baseSha,
+          headSha: snap.headSha,
+          sinceReviewRef: snap.sinceReviewRef,
+          residueRanges: snap.residueRanges
+        });
+        if (res && !res.error && res.content) text = res.content;
+      } catch (err) {
+        console.warn('[rules] Could not fetch more context for', file, err.message);
+      }
+    }
+    perFile.set(file, text || fileDiffSection(snap.diffContent || '', file));
+  }));
+  return items.map(i => ({ ...i, code: snippetAroundLine(perFile.get(i.file) || '', i.line, i.side) }));
+}
+
 // ===================== SUBMIT REVIEW
 
 // Compute diff line positions for GitHub review comments.
@@ -2910,15 +3038,29 @@ async function submitReview(eventType) {
         for (const c of comments) {
           const t = c.text.toLowerCase();
           if (!t.startsWith('@hermes') && !t.startsWith('@ask')) {
-            feedback.push({ file: c.file, line: c.line, text: c.text });
+            feedback.push({ file: c.file, line: c.line, text: c.text, side: c.side });
           }
         }
         // Run rules analysis in background — don't block auto-advance. The rules
         // must come from the repo of the PR being reviewed (this one), not the
-        // default repo and not whichever PR auto-advance loads next.
+        // default repo and not whichever PR auto-advance loads next. Both the
+        // target and the code-context snapshot are taken SYNCHRONOUSLY here,
+        // before any await: auto-advance is already loading the next PR, which
+        // moves currentRepoKey/currentRepoPath/currentDiffContent under us.
         if (feedback.length > 0) {
-          showRulesDialog(feedback, { repo: currentRepoKey, repoPath: currentRepoPath }).catch(err => {
-            console.warn('[rules] Background rules analysis error:', err.message);
+          const rulesTarget = { repo: currentRepoKey, repoPath: currentRepoPath };
+          const contextSnap = {
+            repoPath: currentRepoPath,
+            baseSha: currentBaseSha,
+            headSha: currentHeadSha,
+            sinceReviewRef: currentSinceReviewRef,
+            residueRanges: currentResidueRanges,
+            diffContent: currentDiffContent
+          };
+          attachFeedbackCodeContext(feedback, contextSnap)
+            .then(items => showRulesDialog(items, rulesTarget))
+            .catch(err => {
+              console.warn('[rules] Background rules analysis error:', err.message);
           });
         }
 

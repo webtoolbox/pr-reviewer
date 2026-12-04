@@ -2166,6 +2166,80 @@ async function runTests() {
     JSON.stringify(rulesRepoRun));
   global.__rulesEnabled = false;
 
+  // TEST: the rules analysis is handed the code each comment was made on, and
+  // asks for MORE context lines than the on-screen diff carries. The analysis
+  // used to get the comment text alone (a sentence plus a file:line), which is
+  // why it proposed vague rules after the agent stopped reading the repo itself.
+  global.__rulesRequests.expand = null;
+  global.__rulesEnabled = false; // the dialog is stubbed, so nothing is proposed here
+  const feedbackContextRun = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      if (typeof attachFeedbackCodeContext !== 'function' || typeof submitReview !== 'function') return { error: 'no-fn' };
+      const saved = { pr: currentPrNumber, repo: currentRepoKey, repoPath: currentRepoPath, list: cachedPrList, body: reviewBody.value };
+      loadDiff(${JSON.stringify(diffContent)});
+      // A genuine ADDED line of the fixture diff (src/utils.js line 13)
+      const file = 'src/utils.js';
+      const line = 13;
+      comments = [{ _uid: 1, file: file, line: line, side: 'RIGHT', level: 'line',
+                    text: 'pad the month consistently everywhere', isAiTagged: false }];
+      currentPrNumber = 4321;
+      currentRepoKey = 'webtoolbox/Website-Toolbox';
+      currentRepoPath = '';               // no checkout: the loaded diff is the fallback
+      currentBaseSha = 'base1';
+      currentHeadSha = 'head1';
+      currentSinceReviewRef = 'refs/wt/since-review';
+      cachedPrList = [{ number: 4321, repo: 'webtoolbox/Website-Toolbox' }];
+      const captured = [];
+      const origDialog = window.showRulesDialog;
+      window.showRulesDialog = (fb, target) => { captured.push({ fb: fb, target: target }); return Promise.resolve(); };
+      submitReview('comment');
+      await sleep(900);
+      window.showRulesDialog = origDialog;
+      const fallback = captured.length ? captured[0].fb[0] : null;
+      // Now the git-backed path: it must ask for more context lines than the
+      // on-screen diff carries (appConfig.contextLines default is 5).
+      const gitItems = await attachFeedbackCodeContext(
+        [{ file: file, line: line, text: 'pad the month consistently everywhere', side: 'RIGHT' }],
+        { repoPath: '/Users/sandeep/Library/Application Support/pr-reviewer/repos/Website-Toolbox',
+          baseSha: 'b1', headSha: 'h1', sinceReviewRef: 'refs/wt/since-review',
+          residueRanges: {}, diffContent: currentDiffContent }
+      );
+      currentPrNumber = saved.pr;
+      currentRepoKey = saved.repo;
+      currentRepoPath = saved.repoPath;
+      cachedPrList = saved.list;
+      reviewBody.value = saved.body;
+      loadDiff(${JSON.stringify(diffContent)});
+      return { captured: captured.length, fallback: fallback, fallbackTarget: captured.length ? captured[0].target : null,
+               gitCode: gitItems[0] && gitItems[0].code };
+    })()
+  `);
+  assert('Submitting a review hands the rules analysis the code the comment was made on',
+    feedbackContextRun && feedbackContextRun.fallback && feedbackContextRun.fallback.code &&
+      feedbackContextRun.fallback.code.includes('const paddedMonth = String(d.getMonth() + 1).padStart(2, \'0\');'),
+    JSON.stringify(feedbackContextRun).slice(0, 400));
+  assert('The code handed over includes the surrounding lines of that hunk',
+    feedbackContextRun && feedbackContextRun.fallback && feedbackContextRun.fallback.code &&
+      feedbackContextRun.fallback.code.includes('const d = new Date(date);') &&
+      feedbackContextRun.fallback.code.includes('@@ -10,6 +10,7 @@'),
+    JSON.stringify(feedbackContextRun && feedbackContextRun.fallback && feedbackContextRun.fallback.code).slice(0, 300));
+  assert('Only the commented file is handed over, not the rest of the PR diff',
+    feedbackContextRun && feedbackContextRun.fallback && feedbackContextRun.fallback.code &&
+      !feedbackContextRun.fallback.code.includes('lib/helpers.pm') &&
+      !feedbackContextRun.fallback.code.includes('templates/menu.tpl'),
+    JSON.stringify(feedbackContextRun && feedbackContextRun.fallback && feedbackContextRun.fallback.code).slice(0, 300));
+  assert('The rules analysis still targets the reviewed PR repo',
+    feedbackContextRun && feedbackContextRun.fallbackTarget && feedbackContextRun.fallbackTarget.repo === 'webtoolbox/Website-Toolbox',
+    JSON.stringify(feedbackContextRun && feedbackContextRun.fallbackTarget));
+  assert('The analysis re-diffs the file for more context lines than the diff on screen',
+    global.__rulesRequests.expand && global.__rulesRequests.expand.filePath === 'src/utils.js' &&
+      global.__rulesRequests.expand.contextLines > 5,
+    JSON.stringify(global.__rulesRequests.expand));
+  assert('A failed context fetch still carries the change to the analysis',
+    feedbackContextRun && feedbackContextRun.gitCode && feedbackContextRun.gitCode.includes('+new'),
+    JSON.stringify(feedbackContextRun && feedbackContextRun.gitCode));
+
   // TEST: Filtered-out files are collapsed (not hidden) with an individual expand toggle
   const filteredCollapse = await mainWindow.webContents.executeJavaScript(`
     (() => {
@@ -5103,9 +5177,15 @@ ipcMain.handle('get-pr-info', async (event, { prNumber, repo } = {}) => ({
   baseSha: 'abc1234'
 }));
 ipcMain.handle('expand-diff-context', async (event, { repoPath, filePath, contextLines, baseSha, headSha }) => {
+  // The rules analysis re-diffs each commented file for more context lines, so
+  // tests can watch what it asked for.
+  global.__rulesRequests.expand = { repoPath: repoPath || null, filePath, contextLines, baseSha, headSha };
   // Mock: return a simple diff with expanded context
   return { content: `diff --git a/${filePath} b/${filePath}\nindex 123..456 100644\n--- a/${filePath}\n+++ b/${filePath}\n@@ -1,5 +1,5 @@\n line1\n line2\n-old\n+new\n line4\n line5\n` };
 });
+
+// A review submission that reaches the rules-analysis path has to succeed first.
+ipcMain.handle('submit-github-review', async () => ({ success: true }));
 
 // Capture what saveAgentRules sends so tests can assert type/existingRule pass-through
 global.__savedAgentRules = [];
