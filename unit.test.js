@@ -6609,14 +6609,27 @@ describe('Quote a passage selected in the PR description', () => {
     expect(quoteSrc).toContain('if (!dropdown.contains(range.commonAncestorContainer)) return null;');
   });
 
+  test('the icon is a direct child of the body, not inside the review bar', () => {
+    // Inside #review-bar (position: fixed, z-index 1000) the icon's own z-index
+    // is scoped to that stacking context, so the description pane (z-index 1001)
+    // paints over it: laid out at the selection, never seen, never clicked.
+    expect(htmlSource).toContain('A DIRECT child of body on purpose');
+    const btnIdx = htmlSource.indexOf('id="desc-quote-btn"');
+    expect(btnIdx).toBeGreaterThan(htmlSource.indexOf('<div id="pr-comment-backdrop">'));
+    expect(btnIdx).toBeGreaterThan(htmlSource.indexOf('id="review-bar"'));
+  });
+
   test('the button follows the selection and stays inside the window', () => {
     expect(quoteSrc).toContain("document.addEventListener('selectionchange', updateDescQuoteButton);");
     const fn = quoteSrc.substring(quoteSrc.indexOf('function updateDescQuoteButton()'));
     expect(fn).toContain("btn.classList.add('visible');");
-    // Hung off the END of the selection, clamped to the window on both axes
+    // Just after the END of the selection (falling back to before its start when
+    // the window edge is close), clamped to the window on both axes
     expect(quoteSrc).toContain('const rect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();');
-    expect(fn).toContain('Math.min(left, window.innerWidth - size - 6)');
-    expect(fn).toContain('Math.max(6, sel.rect.top - size - 6)');
+    expect(fn).toContain('let left = sel.rect.right + gap;');
+    expect(fn).toContain('if (left + size > window.innerWidth - gap) left = sel.rect.left - gap - size;');
+    expect(fn).toContain('Math.min(left, window.innerWidth - size - gap)');
+    expect(fn).toContain('Math.max(gap, sel.rect.top - size - gap)');
   });
 
   test('a click quotes the passage into the PR comment and opens the dialog', () => {

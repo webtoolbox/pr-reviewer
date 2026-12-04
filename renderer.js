@@ -6821,12 +6821,15 @@ function updateDescQuoteButton() {
   descQuoteText = sel.text;
   btn.classList.add('visible');
   const size = 28;
-  // Hung off the end of the selection, pulled back inside the window on both
-  // axes so a passage selected at an edge keeps its button reachable.
-  let left = sel.rect.right - size;
-  let top = sel.rect.bottom + 6;
-  left = Math.max(6, Math.min(left, window.innerWidth - size - 6));
-  if (top + size > window.innerHeight - 6) top = Math.max(6, sel.rect.top - size - 6);
+  const gap = 6;
+  // Just after the end of the selection; when that runs off the right edge, sit
+  // before its start instead. Either way the result stays inside the window, so
+  // a passage selected at an edge keeps its button reachable.
+  let left = sel.rect.right + gap;
+  if (left + size > window.innerWidth - gap) left = sel.rect.left - gap - size;
+  left = Math.max(gap, Math.min(left, window.innerWidth - size - gap));
+  let top = sel.rect.bottom + gap;
+  if (top + size > window.innerHeight - gap) top = Math.max(gap, sel.rect.top - size - gap);
   btn.style.left = `${Math.round(left)}px`;
   btn.style.top = `${Math.round(top)}px`;
 }

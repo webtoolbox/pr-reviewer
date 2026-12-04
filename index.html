@@ -2251,9 +2251,6 @@
         <path d="M8 16h8"/>
       </svg>
     </button>
-    <button id="desc-quote-btn" title="Comment on this text" aria-label="Comment on this text">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/><path d="M8 9h8M8 13h5"/></svg>
-    </button>
     <div id="pr-comment-backdrop"></div>
     <div id="pr-comment-panel">
       <div class="pr-comment-header">
@@ -2645,6 +2642,15 @@
       <path d="M9 6l6 6-6 6"/>
     </svg>
   </div>
+
+  <!-- Comment-on-selection icon. A DIRECT child of body on purpose: inside
+       #review-bar (position: fixed, z-index 1000) it creates a stacking context
+       of its own and the PR description pane (z-index 1001) paints over it, so
+       the icon is laid out where the selection is but never seen and never
+       clicked. -->
+  <button id="desc-quote-btn" title="Comment on this text" aria-label="Comment on this text">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/><path d="M8 9h8M8 13h5"/></svg>
+  </button>
 
   <!-- Toast notification container -->
   <div id="toast-container"></div>

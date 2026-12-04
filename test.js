@@ -3770,13 +3770,20 @@ async function runTests() {
       document.dispatchEvent(new Event('selectionchange'));
       await sleep(30);
       const btn = document.getElementById('desc-quote-btn');
+      const btnRect = btn.getBoundingClientRect();
+      const hit = document.elementFromPoint(btnRect.x + btnRect.width / 2, btnRect.y + btnRect.height / 2);
       const before = {
         visible: !!btn && btn.classList.contains('visible'),
         title: btn ? btn.title : '',
         left: btn ? btn.style.left : '',
         top: btn ? btn.style.top : '',
         selected: String(sel.toString()),
-        outsidePane: btn ? !pane.contains(btn) : false
+        outsidePane: btn ? !pane.contains(btn) : false,
+        // A real mouse click must reach it: the icon has to be the topmost
+        // element at its own centre, and out of the review bar's stacking
+        // context or the description pane paints over it.
+        onTop: !!(hit && hit.closest('#desc-quote-btn')),
+        parentIsBody: btn ? btn.parentElement === document.body : false
       };
       btn.click();
       await sleep(30);
@@ -3799,6 +3806,9 @@ async function runTests() {
       /^\d+px$/.test(descQuote.before.left) && /^\d+px$/.test(descQuote.before.top) &&
       descQuote.before.outsidePane,
     JSON.stringify(descQuote.before));
+  assert('A real click reaches the quote icon (topmost at its own centre, outside the review bar)',
+    descQuote.before.onTop && descQuote.before.parentIsBody,
+    JSON.stringify({ onTop: descQuote.before.onTop, parentIsBody: descQuote.before.parentIsBody }));
   assert('Clicking it quotes the passage into the PR comment and opens the dialog',
     descQuote.body === '> first passage to quote\n\n' &&
       descQuote.dialogOpen && descQuote.paneClosed && descQuote.btnHidden,
