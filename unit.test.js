@@ -6590,7 +6590,7 @@ describe('Quote a passage selected in the PR description', () => {
     formatQuoteBlock = new Function('text',
       rendererSource.substring(
         rendererSource.indexOf('function formatQuoteBlock(text)'),
-        rendererSource.indexOf('function prependQuoteToReviewBody(text)')
+        rendererSource.indexOf('function appendQuoteToReviewBody(text)')
       ) + '\nreturn formatQuoteBlock(text);'
     );
     // The dialog half of the feature lives further down the file
@@ -6648,9 +6648,9 @@ describe('Quote a passage selected in the PR description', () => {
     const fn = quoteSrc.substring(quoteSrc.indexOf('function quoteSelectionIntoPrComment()'));
     // The box before the quote is kept, so leaving without adding can undo it
     expect(fn).toContain('descQuoteStaged = reviewBody.value;');
-    expect(fn).toContain('prependQuoteToReviewBody(text);');
+    expect(fn).toContain('appendQuoteToReviewBody(text);');
     expect(fn).toContain('openPrCommentDialog();');
-    // Caret after the quote, so typing continues under it
+    // Caret on the blank line under the quote, so typing continues below it
     expect(fn).toContain('reviewBody.setSelectionRange(end, end);');
     // mousedown would drop the selection before click fires
     expect(quoteSrc).toContain("descQuoteBtn.addEventListener('mousedown', (e) => e.preventDefault());");
@@ -6743,10 +6743,11 @@ describe('Quote a passage selected in the PR description', () => {
   });
 
   test('the quote reaches the review body the way a keystroke does', () => {
-    const fn = quoteSrc.substring(quoteSrc.indexOf('function prependQuoteToReviewBody(text)'));
+    const fn = quoteSrc.substring(quoteSrc.indexOf('function appendQuoteToReviewBody(text)'));
     expect(fn).toContain("reviewBody.dispatchEvent(new Event('input', { bubbles: true }));");
-    // The passage comes FIRST, so the reviewer's own words read as a reply to it
-    expect(fn).toContain('reviewBody.value = existing ? `${quote}\\n\\n${existing}\\n` : `${quote}\\n\\n`;');
+    // The passage goes BELOW what is already there (a second quote reads in
+    // writing order), and ends with a blank line for the caret to sit on
+    expect(fn).toContain('reviewBody.value = existing ? `${existing}\\n\\n${quote}\\n\\n` : `${quote}\\n\\n`;');
   });
 
   test('closing or scrolling the pane takes the button away', () => {

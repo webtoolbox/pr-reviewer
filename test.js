@@ -3865,27 +3865,35 @@ async function runTests() {
       descQuoteScope.afterClose === false,
     JSON.stringify(descQuoteScope));
 
-  // An existing review body keeps its text and the quote goes above it; a click
-  // with nothing selected does nothing at all.
+  // An existing review body keeps its text and the quote goes below it, with the
+  // caret under the quote; a click with nothing selected does nothing at all.
   const descQuoteAppend = await mainWindow.webContents.executeJavaScript(`
     (() => {
       reviewBody.value = 'Existing review note.';
-      prependQuoteToReviewBody('a quoted line');
+      appendQuoteToReviewBody('a quoted line');
       const appended = reviewBody.value;
+      const caretAfterAppend = reviewBody.selectionStart;
       document.getElementById('pr-comment-panel').classList.remove('open');
       reviewBody.value = 'Untouched';
       window.getSelection().removeAllRanges();
       quoteSelectionIntoPrComment();
       return {
         appended,
+        caretAfterAppend,
         afterEmptyClick: reviewBody.value,
         dialogOpen: document.getElementById('pr-comment-panel').classList.contains('open')
       };
     })()
   `);
-  assert('A quote is prepended above the existing review body',
-    descQuoteAppend.appended === '> a quoted line\n\nExisting review note.\n',
+  assert('A quote is appended below the existing review body',
+    descQuoteAppend.appended === 'Existing review note.\n\n> a quoted line\n\n',
     JSON.stringify(descQuoteAppend.appended));
+  // The two characters before the caret are the newline that ends the quote line
+  // and the blank line under it: the reviewer types one line below the passage.
+  assert('The quote ends with a blank line for the caret to sit on',
+    descQuoteAppend.appended.slice(-2) === '\n\n' &&
+      descQuoteAppend.appended.slice(0, -2).endsWith('> a quoted line'),
+    JSON.stringify({ tail: descQuoteAppend.appended.slice(-4) }));
   assert('A click with nothing selected changes nothing',
     descQuoteAppend.afterEmptyClick === 'Untouched' && descQuoteAppend.dialogOpen === false,
     JSON.stringify(descQuoteAppend));
@@ -3901,7 +3909,8 @@ async function runTests() {
       const isOpen = (sel) => { const el = document.querySelector(sel); return !!(el && el.classList.contains('open')); };
       currentPrNumber = 424244;
       currentPrBody = 'Passage for the cancel test.';
-      reviewBody.value = '';
+      // A comment is already in the box, which is the case this has to get right
+      reviewBody.value = 'First comment.';
       openPrDescDropdown();
       const pane = document.getElementById('pr-desc-dropdown');
       const node = pane.querySelector('.pr-desc-content p').firstChild;
@@ -3920,6 +3929,7 @@ async function runTests() {
       await sleep(30);
       const staged = {
         body: reviewBody.value,
+        caret: reviewBody.selectionStart,
         paneOpen: isOpen('#pr-desc-dropdown'),
         dialogOpen: isOpen('#pr-comment-panel'),
         btnHidden: !document.getElementById('desc-quote-btn').classList.contains('visible'),
@@ -3955,23 +3965,31 @@ async function runTests() {
       };
       reviewBody.value = '';
       closePrDescDropdown();
-      return { quote: '> Passage for the cancel test.' + NL + NL, staged, afterCancel, afterAdd };
+      return {
+        quote: '> Passage for the cancel test.' + NL + NL,
+        expected: 'First comment.' + NL + NL + '> Passage for the cancel test.' + NL + NL,
+        staged, afterCancel, afterAdd
+      };
     })()
   `);
-  assert('A quote is only staged, and the description pane stays open behind the dialog',
-    descQuoteCancel.staged.body === descQuoteCancel.quote &&
+  assert('A quote is only staged below the comment that is already there, and the pane stays open behind the dialog',
+    descQuoteCancel.staged.body === descQuoteCancel.expected &&
       descQuoteCancel.staged.paneOpen && descQuoteCancel.staged.dialogOpen &&
       descQuoteCancel.staged.btnHidden,
     JSON.stringify(descQuoteCancel.staged));
+  // The caret goes to the blank line under the new quote, not under the old text
+  assert('The caret sits on the blank line below the newly quoted passage',
+    descQuoteCancel.staged.caret === descQuoteCancel.expected.length,
+    JSON.stringify({ caret: descQuoteCancel.staged.caret, end: descQuoteCancel.expected.length }));
   assert('The dialog is visible in front of the description pane, not behind it',
     descQuoteCancel.staged.dialogOnTop && descQuoteCancel.staged.dialogParentIsBody,
     JSON.stringify({ dialogOnTop: descQuoteCancel.staged.dialogOnTop, dialogParentIsBody: descQuoteCancel.staged.dialogParentIsBody }));
-  assert('Cancel puts the review body back and leaves no pending PR comment',
-    descQuoteCancel.afterCancel.body === '' && descQuoteCancel.afterCancel.paneOpen &&
-      !descQuoteCancel.afterCancel.dialogOpen && descQuoteCancel.afterCancel.pendingRows === 0,
+  assert('Cancel puts the review body back and leaves the comment that was already there alone',
+    descQuoteCancel.afterCancel.body === 'First comment.' && descQuoteCancel.afterCancel.paneOpen &&
+      !descQuoteCancel.afterCancel.dialogOpen && descQuoteCancel.afterCancel.pendingRows === 1,
     JSON.stringify(descQuoteCancel.afterCancel));
   assert('Add Comment keeps the quote, and the pane is still there after it closes',
-    descQuoteCancel.afterAdd.body === descQuoteCancel.quote &&
+    descQuoteCancel.afterAdd.body === descQuoteCancel.expected &&
       descQuoteCancel.afterAdd.paneOpen && !descQuoteCancel.afterAdd.dialogOpen &&
       descQuoteCancel.afterAdd.pendingRows === 1,
     JSON.stringify(descQuoteCancel.afterAdd));

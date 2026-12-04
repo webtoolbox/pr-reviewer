@@ -6847,16 +6847,18 @@ function formatQuoteBlock(text) {
     .map(line => '> ' + line.replace(/\s+$/, '')).join('\n');
 }
 
-// Put a quoted passage at the TOP of the review body — the reviewer's own words
-// then read as a reply to it — and let the app know the box changed. Dispatching
-// the same event a keystroke produces is what keeps the draft autosave, the All
-// Comments panel and the dialog's Add button in step.
-function prependQuoteToReviewBody(text) {
+// Add a quoted passage to the BOTTOM of the review body — the comments then read
+// in the order they were written, so a second quote does not push the first one
+// down — and let the app know the box changed. Dispatching the same event a
+// keystroke produces is what keeps the draft autosave, the All Comments panel
+// and the dialog's Add button in step. The quote ends with a blank line, which
+// is where the caret goes, so the reviewer types under the passage.
+function appendQuoteToReviewBody(text) {
   if (!reviewBody) return '';
   const quote = formatQuoteBlock(text);
   if (!quote) return '';
-  const existing = reviewBody.value.trim();
-  reviewBody.value = existing ? `${quote}\n\n${existing}\n` : `${quote}\n\n`;
+  const existing = reviewBody.value.replace(/\s+$/, '');
+  reviewBody.value = existing ? `${existing}\n\n${quote}\n\n` : `${quote}\n\n`;
   reviewBody.dispatchEvent(new Event('input', { bubbles: true }));
   return reviewBody.value;
 }
@@ -6875,9 +6877,9 @@ function quoteSelectionIntoPrComment() {
   hideDescQuoteButton();
   if (!text || !reviewBody) return;
   descQuoteStaged = reviewBody.value;
-  prependQuoteToReviewBody(text);
+  appendQuoteToReviewBody(text);
   openPrCommentDialog();
-  // Caret after the quote, so typing continues under it
+  // Caret on the blank line under the quote, so typing continues below it
   setTimeout(() => {
     if (!reviewBody) return;
     reviewBody.focus();
