@@ -4890,7 +4890,9 @@ describe('AI Chat and Hermes profile', () => {
   test('review-body textarea lives in the Add PR Comment dialog (bottom container removed)', () => {
     // #review-body must live in #pr-comment-panel (the centered dialog)
     const panelStart = indexHtml.indexOf('id="pr-comment-panel"');
-    const panelEnd = indexHtml.indexOf('id="comment-nav"', panelStart);
+    // The dialog is a body-level block that ends just before the toast
+    // container (it used to sit inside #review-bar, right before #comment-nav)
+    const panelEnd = indexHtml.indexOf('<div id="toast-container">', panelStart);
     const panelBlock = indexHtml.substring(panelStart, panelEnd);
     expect(panelBlock).toContain('id="review-body"');
     expect(panelBlock).toContain('id="pr-comment-add"');
@@ -6623,7 +6625,9 @@ describe('Quote a passage selected in the PR description', () => {
     // paints over it: laid out at the selection, never seen, never clicked.
     expect(htmlSource).toContain('A DIRECT child of body on purpose');
     const btnIdx = htmlSource.indexOf('id="desc-quote-btn"');
-    expect(btnIdx).toBeGreaterThan(htmlSource.indexOf('<div id="pr-comment-backdrop">'));
+    // After the review bar's contents and its first body-level sibling, i.e.
+    // outside the bar's stacking context
+    expect(btnIdx).toBeGreaterThan(htmlSource.indexOf('<div id="pr-dropdown">'));
     expect(btnIdx).toBeGreaterThan(htmlSource.indexOf('id="review-bar"'));
   });
 
@@ -6696,6 +6700,23 @@ describe('Quote a passage selected in the PR description', () => {
     const closeFn = dialogSrc.substring(dialogSrc.indexOf('function closePrCommentDialog()'),
       dialogSrc.indexOf('if (prCommentPanel) {'));
     expect(closeFn).not.toContain('closePrDescDropdown()');
+  });
+
+  test('the dialog is a direct child of the body, not inside the review bar', () => {
+    // Inside #review-bar (position: fixed, z-index 1000) the dialog's own
+    // z-index is scoped to that stacking context, which the description pane
+    // (z-index 1001) paints over: the dialog opened BEHIND the pane.
+    expect(htmlSource).toContain('Overall PR comment dialog. A DIRECT child of body on purpose');
+    const panelIdx = htmlSource.indexOf('id="pr-comment-panel"');
+    expect(panelIdx).toBeGreaterThan(htmlSource.indexOf('<div id="pr-dropdown">'));
+    expect(panelIdx).toBeGreaterThan(htmlSource.indexOf('id="review-bar"'));
+    // Which only works while the dialog outranks the pane
+    const panelCss = htmlSource.substring(htmlSource.indexOf('#pr-comment-panel {'),
+      htmlSource.indexOf('#pr-comment-panel.open'));
+    const paneCss = htmlSource.substring(htmlSource.indexOf('#pr-desc-dropdown {'),
+      htmlSource.indexOf('#pr-desc-dropdown.open'));
+    expect(panelCss).toContain('z-index: 1100');
+    expect(paneCss).toContain('z-index: 1001');
   });
 
   test('a click inside the dialog is not a click outside the pane', () => {

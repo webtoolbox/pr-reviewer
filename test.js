@@ -3922,7 +3922,17 @@ async function runTests() {
         body: reviewBody.value,
         paneOpen: isOpen('#pr-desc-dropdown'),
         dialogOpen: isOpen('#pr-comment-panel'),
-        btnHidden: !document.getElementById('desc-quote-btn').classList.contains('visible')
+        btnHidden: !document.getElementById('desc-quote-btn').classList.contains('visible'),
+        // The dialog has to be VISIBLE with the pane open behind it: its own
+        // z-index is only worth anything outside the review bar's stacking
+        // context, or the pane paints over it.
+        dialogOnTop: (() => {
+          const panel = document.getElementById('pr-comment-panel');
+          const r = panel.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          return !!(hit && hit.closest('#pr-comment-panel'));
+        })(),
+        dialogParentIsBody: document.getElementById('pr-comment-panel').parentElement === document.body
       };
       document.getElementById('pr-comment-cancel').click();
       await sleep(30);
@@ -3953,6 +3963,9 @@ async function runTests() {
       descQuoteCancel.staged.paneOpen && descQuoteCancel.staged.dialogOpen &&
       descQuoteCancel.staged.btnHidden,
     JSON.stringify(descQuoteCancel.staged));
+  assert('The dialog is visible in front of the description pane, not behind it',
+    descQuoteCancel.staged.dialogOnTop && descQuoteCancel.staged.dialogParentIsBody,
+    JSON.stringify({ dialogOnTop: descQuoteCancel.staged.dialogOnTop, dialogParentIsBody: descQuoteCancel.staged.dialogParentIsBody }));
   assert('Cancel puts the review body back and leaves no pending PR comment',
     descQuoteCancel.afterCancel.body === '' && descQuoteCancel.afterCancel.paneOpen &&
       !descQuoteCancel.afterCancel.dialogOpen && descQuoteCancel.afterCancel.pendingRows === 0,

@@ -2251,18 +2251,6 @@
         <path d="M8 16h8"/>
       </svg>
     </button>
-    <div id="pr-comment-backdrop"></div>
-    <div id="pr-comment-panel">
-      <div class="pr-comment-header">
-        <span>Add PR Comment</span>
-        <button id="pr-comment-close" class="pr-comment-close" title="Close" aria-label="Close">×</button>
-      </div>
-      <textarea id="review-body" placeholder="Add a comment to the entire pull request..."></textarea>
-      <div class="pr-comment-footer">
-        <button id="pr-comment-cancel">Cancel</button>
-        <button id="pr-comment-add" title="Add Comment (Cmd+Enter)">Add Comment</button>
-      </div>
-    </div>
     <span id="comment-nav" style="display:none">
       <button id="btn-prev-comment" title="Previous comment (Cmd+[)" aria-label="Previous comment">◀</button>
       <span id="comment-nav-label" style="font-size:12px;color:#8b949e;margin:0 4px"></span>
@@ -2651,6 +2639,23 @@
   <button id="desc-quote-btn" title="Comment on this text" aria-label="Comment on this text">
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/><path d="M8 9h8M8 13h5"/></svg>
   </button>
+
+  <!-- Overall PR comment dialog. A DIRECT child of body on purpose: inside
+       #review-bar (position: fixed, z-index 1000) its z-index of 1100 is scoped
+       to that stacking context, which the PR description pane (z-index 1001)
+       paints over, so the dialog opened behind the pane and could not be seen. -->
+  <div id="pr-comment-backdrop"></div>
+  <div id="pr-comment-panel">
+    <div class="pr-comment-header">
+      <span>Add PR Comment</span>
+      <button id="pr-comment-close" class="pr-comment-close" title="Close" aria-label="Close">×</button>
+    </div>
+    <textarea id="review-body" placeholder="Add a comment to the entire pull request..."></textarea>
+    <div class="pr-comment-footer">
+      <button id="pr-comment-cancel">Cancel</button>
+      <button id="pr-comment-add" title="Add Comment (Cmd+Enter)">Add Comment</button>
+    </div>
+  </div>
 
   <!-- Toast notification container -->
   <div id="toast-container"></div>
