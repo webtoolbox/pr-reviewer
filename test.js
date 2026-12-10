@@ -546,13 +546,20 @@ async function runTests() {
       const toggle = wrapper.querySelector('.file-collapse-toggle');
       const toggleOk = !toggle || (!toggle.classList.contains('collapsed') && toggle.title === 'Collapse file');
 
+      // Jumping to the comment with the nav arrows must reveal it as well.
+      collapseFileWrapper(wrapper, file);
+      const collapsedAgain = !bodyVisible();
+      currentCommentIndex = comments.indexOf(lineComment) - 1;
+      navigateToComment('next');
+      const navExpanded = bodyVisible();
+
       // Leave the suite exactly as we found it.
       expandedFiles.clear();
       collapsedFiles.clear();
       collapseFilteredFiles([]);
       if (typeof addFileCollapseToggles === 'function') addFileCollapseToggles();
 
-      return { collapsedFirst, expandedAfter, markerInWrapper, toggleOk };
+      return { collapsedFirst, expandedAfter, markerInWrapper, toggleOk, collapsedAgain, navExpanded };
     })()
   `);
   assert('A collapsed file is expanded when it holds a comment',
@@ -560,6 +567,9 @@ async function runTests() {
     JSON.stringify(restoreExpandsFile));
   assert('Expanding a commented file keeps its marker and its toggle in sync',
     restoreExpandsFile.markerInWrapper === true && restoreExpandsFile.toggleOk === true,
+    JSON.stringify(restoreExpandsFile));
+  assert('Jumping to a comment expands the file that hides it',
+    restoreExpandsFile.collapsedAgain === true && restoreExpandsFile.navExpanded === true,
     JSON.stringify(restoreExpandsFile));
 
 

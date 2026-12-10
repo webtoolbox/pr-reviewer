@@ -5177,6 +5177,15 @@ describe('Collapsed files reorder to end', () => {
     const submitStart = rendererSource.indexOf('function submitComment(');
     const submitSrc = rendererSource.substring(submitStart, rendererSource.indexOf('function renderLineCommentMarker(', submitStart));
     expect(submitSrc).toContain('expandFileForComment(comment.file)');
+
+    // Jumping to a comment (the nav arrows, a row in the All Comments panel) must
+    // reveal it too, or the scroll lands on a row hidden inside a collapsed file.
+    const navStart = rendererSource.indexOf('function navigateToComment(');
+    const navSrc = rendererSource.substring(navStart, rendererSource.indexOf('function ', navStart + 10));
+    expect(navSrc).toContain('expandFileForComment(currentComment.file)');
+    const jumpStart = rendererSource.indexOf('function scrollToCommentLocation(');
+    const jumpSrc = rendererSource.substring(jumpStart, rendererSource.indexOf('\nfunction ', jumpStart + 10));
+    expect(jumpSrc).toContain('expandFileForComment(filePath)');
   });
 
   test('a hand expansion of a filtered-out file is remembered and reset per diff', () => {

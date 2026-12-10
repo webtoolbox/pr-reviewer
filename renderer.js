@@ -4118,6 +4118,9 @@ function navigateToComment(direction) {
   // Find and scroll to the marker
   const currentComment = comments[currentCommentIndex];
   if (!currentComment) return;
+  // The marker lives in its file's diff body: expand the file first, or jumping to
+  // a comment inside a collapsed file scrolls to a hidden row and nothing happens.
+  expandFileForComment(currentComment.file);
   const markers = document.querySelectorAll('[data-comment-uid]');
   for (const m of markers) {
     if (parseInt(m.dataset.commentUid, 10) === currentComment._uid) {
@@ -6458,6 +6461,9 @@ function deletePrComment() {
 
 function scrollToCommentLocation(filePath, lineNum, commentUid) {
   if (!filePath) return;
+  // Expand the file first: a collapsed file hides its diff body, so the marker we
+  // are about to scroll to would be invisible.
+  expandFileForComment(filePath);
   // If we have a local comment uid, jump straight to its marker in the diff.
   if (commentUid !== undefined && commentUid !== null) {
     const markers = document.querySelectorAll('[data-comment-uid]');
