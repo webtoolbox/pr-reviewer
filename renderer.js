@@ -2849,7 +2849,11 @@ async function attachFeedbackCodeContext(items, snap) {
     }
     perFile.set(file, text || fileDiffSection(snap.diffContent || '', file));
   }));
-  return items.map(i => ({ ...i, code: snippetAroundLine(perFile.get(i.file) || '', i.line, i.side) }));
+  // A PR-level comment carries no file or line, so there is no code to attach:
+  // it is about the pull request as a whole.
+  return items.map(i => (i.file
+    ? { ...i, code: snippetAroundLine(perFile.get(i.file) || '', i.line, i.side) }
+    : { ...i, code: '' }));
 }
 
 // ===================== SUBMIT REVIEW
@@ -3052,13 +3056,25 @@ async function submitReview(eventType) {
           renderPrList(cachedPrList, searchInput ? searchInput.value : '');
         }
 
-        // Collect feedback for rules analysis
+        // Collect feedback for rules analysis. The overall PR comment (the
+        // review body) is feedback too: a reviewer who writes only that has
+        // still pointed at something the rules did not cover, so the analysis
+        // must run for it. It used to be skipped — only line comments fed this
+        // list, so a PR-comment-only review proposed nothing.
         const feedback = [];
         for (const c of comments) {
           const t = c.text.toLowerCase();
           if (!t.startsWith('@hermes') && !t.startsWith('@ask')) {
             feedback.push({ file: c.file, line: c.line, text: c.text, side: c.side });
           }
+        }
+        const prCommentText = (review.body || '').trim();
+        const prCommentLower = prCommentText.toLowerCase();
+        // Same rule as a line comment: a box addressed to the AI is a question
+        // to the agent, not review feedback.
+        if (prCommentText && !prCommentLower.startsWith('@hermes') && !prCommentLower.startsWith('@ask')) {
+          // No file/line: this one is about the pull request as a whole.
+          feedback.push({ file: null, line: null, side: null, level: 'pr', text: prCommentText });
         }
         // Run rules analysis in background — don't block auto-advance. The rules
         // must come from the repo of the PR being reviewed (this one), not the

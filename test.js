@@ -2342,6 +2342,64 @@ async function runTests() {
     feedbackContextRun && feedbackContextRun.gitCode && feedbackContextRun.gitCode.includes('+new'),
     JSON.stringify(feedbackContextRun && feedbackContextRun.gitCode));
 
+  // TEST: a PR-level comment on its own still feeds the rules analysis. The
+  // feedback list used to be built from line comments only, so a reviewer who
+  // commented on the whole PR got no rule suggestions at all.
+  const prLevelFeedbackRun = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      if (typeof submitReview !== 'function') return { error: 'no-fn' };
+      const saved = { pr: currentPrNumber, repo: currentRepoKey, repoPath: currentRepoPath,
+                     list: cachedPrList, body: reviewBody.value, comments: comments.slice(),
+                     approveDisabled: btnApprove.disabled, requestDisabled: btnRequestChanges.disabled };
+      loadDiff(${JSON.stringify(diffContent)});
+      comments = [];                                   // no line comments at all
+      reviewBody.value = 'The cache key helper belongs in its own PR — please split this change.';
+      currentPrNumber = 5150;
+      currentRepoKey = 'webtoolbox/Website-Toolbox';
+      currentRepoPath = '';                            // no checkout: the loaded diff is the fallback
+      currentBaseSha = 'base1';
+      currentHeadSha = 'head1';
+      cachedPrList = [{ number: 5150, repo: 'webtoolbox/Website-Toolbox' }];
+      const captured = [];
+      const origDialog = window.showRulesDialog;
+      window.showRulesDialog = (fb, target) => { captured.push({ fb: fb, target: target }); return Promise.resolve(); };
+      await submitReview('comment');
+      await sleep(700);
+      window.showRulesDialog = origDialog;
+      const out = {
+        captured: captured.length,
+        fb: captured.length ? captured[0].fb : [],
+        target: captured.length ? captured[0].target : null
+      };
+      // put everything back
+      comments = saved.comments;
+      reviewBody.value = saved.body;
+      currentPrNumber = saved.pr;
+      currentRepoKey = saved.repo;
+      currentRepoPath = saved.repoPath;
+      cachedPrList = saved.list;
+      btnApprove.disabled = saved.approveDisabled;
+      btnRequestChanges.disabled = saved.requestDisabled;
+      document.getElementById('toast-container').innerHTML = '';
+      loadDiff(${JSON.stringify(diffContent)});
+      return out;
+    })()
+  `);
+  assert('A PR-level comment on its own runs the rules analysis',
+    prLevelFeedbackRun && prLevelFeedbackRun.captured === 1,
+    JSON.stringify(prLevelFeedbackRun).slice(0, 300));
+  assert('The PR-level comment is handed over as feedback with no file or line',
+    prLevelFeedbackRun && prLevelFeedbackRun.fb && prLevelFeedbackRun.fb.length === 1 &&
+      prLevelFeedbackRun.fb[0].file === null && prLevelFeedbackRun.fb[0].line === null &&
+      prLevelFeedbackRun.fb[0].level === 'pr' &&
+      prLevelFeedbackRun.fb[0].text.indexOf('belongs in its own PR') !== -1 &&
+      prLevelFeedbackRun.fb[0].code === '',
+    JSON.stringify(prLevelFeedbackRun).slice(0, 400));
+  assert('The PR-level analysis still targets the reviewed PR repo',
+    prLevelFeedbackRun && prLevelFeedbackRun.target && prLevelFeedbackRun.target.repo === 'webtoolbox/Website-Toolbox',
+    JSON.stringify(prLevelFeedbackRun && prLevelFeedbackRun.target));
+
   // TEST: Filtered-out files are collapsed (not hidden) with an individual expand toggle
   const filteredCollapse = await mainWindow.webContents.executeJavaScript(`
     (() => {

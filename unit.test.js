@@ -7199,6 +7199,39 @@ describe('Rules target the reviewed PR repo (renderer)', () => {
       expect(body).toContain('Code under review (unified diff around that line');
       expect(body).toContain('Ground every rule in the code shown with the feedback');
     });
+
+    test('a PR-level comment is labelled in the prompt, not printed as a null file', () => {
+      const mainSrc = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+      const start = mainSrc.indexOf("ipcMain.handle('propose-rules'");
+      // wide enough to reach the numbered instructions, which sit past the prompt's preamble
+      const body = mainSrc.substring(start, start + 8000);
+      // no file -> the overall PR comment, never "null" where a file belongs
+      expect(body).toContain(": '[overall PR comment]'");
+      // and the prompt says how to treat it (there is no snippet to ground on)
+      expect(body).toContain("carries no snippet because it is the reviewer's comment on the whole pull request");
+      // a file item still prints its file and line
+      expect(body).toContain('f.line ? ` line ${f.line}` : \'\'');
+    });
+
+    test('the overall PR comment feeds the analysis, not only line comments', () => {
+      const submitSrc = extractFunctionBody(rendererSource, 'submitReview');
+      // The feedback list used to be built from line comments alone, so a review
+      // whose only comment was on the whole PR proposed no rules at all.
+      expect(submitSrc).toContain("const prCommentText = (review.body || '').trim();");
+      expect(submitSrc).toContain("feedback.push({ file: null, line: null, side: null, level: 'pr', text: prCommentText });");
+      // a line comment is still feedback
+      expect(submitSrc).toContain('feedback.push({ file: c.file, line: c.line, text: c.text, side: c.side });');
+      // the analysis still runs only when there is something to learn from
+      expect(submitSrc).toContain('if (feedback.length > 0) {');
+      // a box addressed to the AI is a question to the agent, not review feedback
+      expect(submitSrc).toContain("!prCommentLower.startsWith('@ask')");
+    });
+
+    test('a PR-level item is handed over with no code snippet', () => {
+      const attachSrc = extractFunctionBody(rendererSource, 'attachFeedbackCodeContext');
+      expect(attachSrc).toContain('i.file');
+      expect(attachSrc).toContain(": { ...i, code: '' }");
+    });
   });
 
   test('saving reuses the snapshot, so auto-advance cannot redirect the write', () => {
