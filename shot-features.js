@@ -233,14 +233,14 @@ app.whenReady().then(async () => {
         })()
       `);
 
-      // ---- E: Cmd+Shift+M opens the Add PR Comment dialog, and the shortcut
-      //         list advertises it ----
+      // ---- E: Cmd+C opens the Add PR Comment dialog, and the shortcut list
+      //         advertises it ----
       report.shortcut = await js(`
         (() => {
           currentPrNumber = 4321;
           const panel = document.getElementById('pr-comment-panel');
           closePrCommentDialog();
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true, cancelable: true }));
           const openedByShortcut = panel.classList.contains('open');
           closePrCommentDialog();
           openShortcutsDialog();

@@ -1830,7 +1830,7 @@ async function runTests() {
   `);
   assert('Cmd+R works with lowercase key (macOS)', shortcutRequestChangesLower === 'clicked', `result: ${shortcutRequestChangesLower}`);
 
-  // TEST: Keyboard shortcut Cmd+C submits the review as comment
+  // TEST: Keyboard shortcut Cmd+Shift+C submits the review as comment
   // (the ⋮ menu's Comment row is gone, so the shortcut calls submitReview directly)
   const shortcutComment = await mainWindow.webContents.executeJavaScript(`
     (() => {
@@ -1839,15 +1839,15 @@ async function runTests() {
       window.submitReview = (type) => { called = type; };
       document.getElementById('btn-approve').disabled = false;
       document.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'C', code: 'KeyC', metaKey: true, shiftKey: false, bubbles: true
+        key: 'C', code: 'KeyC', metaKey: true, shiftKey: true, bubbles: true
       }));
       window.submitReview = orig;
       return called || 'not-called';
     })()
   `);
-  assert('Cmd+C submits review as comment', shortcutComment === 'comment', `result: ${shortcutComment}`);
+  assert('Cmd+Shift+C submits review as comment', shortcutComment === 'comment', `result: ${shortcutComment}`);
 
-  // TEST: Keyboard shortcut Cmd+C with lowercase key (macOS behavior)
+  // TEST: Keyboard shortcut Cmd+Shift+C with lowercase key (macOS behavior)
   const shortcutCommentLower = await mainWindow.webContents.executeJavaScript(`
     (() => {
       const orig = window.submitReview;
@@ -1855,13 +1855,13 @@ async function runTests() {
       window.submitReview = (type) => { called = type; };
       document.getElementById('btn-approve').disabled = false;
       document.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'c', code: 'KeyC', metaKey: true, shiftKey: false, bubbles: true
+        key: 'c', code: 'KeyC', metaKey: true, shiftKey: true, bubbles: true
       }));
       window.submitReview = orig;
       return called || 'not-called';
     })()
   `);
-  assert('Cmd+C works with lowercase key (macOS)', shortcutCommentLower === 'comment', `result: ${shortcutCommentLower}`);
+  assert('Cmd+Shift+C works with lowercase key (macOS)', shortcutCommentLower === 'comment', `result: ${shortcutCommentLower}`);
 
   // TEST: The single-letter shortcuts stand down while typing and while text
   // is selected — Cmd+A must stay select-all in a comment box and Cmd+C must
@@ -1872,14 +1872,19 @@ async function runTests() {
       const requestBtn = document.getElementById('btn-request-changes');
       approve.disabled = false;
       requestBtn.disabled = false;
-      const counts = { approveClicks: 0, requestClicks: 0, submitted: null };
+      const counts = { approveClicks: 0, requestClicks: 0, submitted: null, panelOpen: false };
+      const savedPr = currentPrNumber;
+      const cpHadOpen = commentsPanelOpen;
       const origApprove = approve.click.bind(approve);
       const origRequest = requestBtn.click.bind(requestBtn);
       const origSubmit = window.submitReview;
       approve.click = () => { counts.approveClicks++; origApprove(); };
       requestBtn.click = () => { counts.requestClicks++; origRequest(); };
       window.submitReview = (t) => { counts.submitted = t; };
-      const snapshot = () => JSON.parse(JSON.stringify(counts));
+      const snapshot = () => {
+        counts.panelOpen = document.getElementById('pr-comment-panel').classList.contains('open');
+        return JSON.parse(JSON.stringify(counts));
+      };
 
       // 1. Typing in the PR comment box: all three stay plain keystrokes
       const ta = document.getElementById('review-body');
@@ -1904,7 +1909,9 @@ async function runTests() {
       sel.removeAllRanges();
       span.remove();
 
-      // 3. Nothing typed, nothing selected: every shortcut fires
+      // 3. Nothing typed, nothing selected: every shortcut fires (Cmd+C opens
+      // the Add PR Comment dialog rather than submitting a review)
+      currentPrNumber = 42;
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true, cancelable: true }));
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', metaKey: true, bubbles: true, cancelable: true }));
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true, cancelable: true }));
@@ -1915,6 +1922,12 @@ async function runTests() {
       window.submitReview = origSubmit;
       window.getSelection().removeAllRanges();
       ta.blur();
+      // Cmd+C left the Add PR Comment dialog open — close it and put the
+      // comments panel and the loaded PR back the way they were
+      closePrCommentDialog();
+      if (cpHadOpen) openCommentsPanel(); else closeCommentsPanel();
+      document.getElementById('toast-container').innerHTML = '';
+      currentPrNumber = savedPr;
       return JSON.stringify({ typing, withSelection, idle });
     })()
   `);
@@ -1925,14 +1938,23 @@ async function runTests() {
   assert('Cmd+A and Cmd+C stand down while text is selected (copy wins)',
     guards.withSelection && guards.withSelection.approveClicks === 0 && guards.withSelection.submitted === null,
     shortcutGuards);
-  assert('Cmd+A, Cmd+R and Cmd+C all fire with nothing typed or selected',
-    guards.idle && guards.idle.approveClicks === 1 && guards.idle.requestClicks === 1 && guards.idle.submitted === 'comment',
+  // 'request_changes' is the LAST write: the real Request Changes flow ran on
+  // Cmd+R, and Cmd+C added no 'comment' submission after it — proof the
+  // shortcut no longer submits the review.
+  assert('Cmd+A and Cmd+R fire with nothing typed or selected',
+    guards.idle && guards.idle.approveClicks === 1 && guards.idle.requestClicks === 1 && guards.idle.submitted === 'request_changes',
+    shortcutGuards);
+  assert('Cmd+C opens the Add PR Comment dialog instead of submitting a review',
+    guards.idle && guards.idle.panelOpen === true, shortcutGuards);
+  assert('Cmd+C stands down while typing or while text is selected (copy wins)',
+    guards.typing && guards.typing.panelOpen === false && guards.withSelection && guards.withSelection.panelOpen === false,
     shortcutGuards);
 
-  // TEST: Cmd+Shift+M opens the Add PR Comment dialog — the same dialog the
-  // "+" in the All Comments panel opens. It must stand down while a box is
-  // being typed in, and ask for a PR instead of opening over the all-done
-  // screen when none is loaded.
+  // TEST: Cmd+C opens the Add PR Comment dialog — the same dialog the "+" in
+  // the All Comments panel opens. It must stand down while a box is being
+  // typed in, and ask for a PR instead of opening over the all-done screen
+  // when none is loaded. Cmd+Shift+C stays the review action (submit as
+  // comment) and must never open the dialog.
   const prCommentShortcut = await mainWindow.webContents.executeJavaScript(`
     (() => {
       const panel = document.getElementById('pr-comment-panel');
@@ -1940,24 +1962,48 @@ async function runTests() {
       const out = {};
       if (panel.classList.contains('open')) closePrCommentDialog();
       currentPrNumber = 42;
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'C', metaKey: true, bubbles: true, cancelable: true }));
       out.opens = panel.classList.contains('open');
-      // macOS reports the UNSHIFTED character with Cmd+Shift held ('m'), so the
-      // handler's uppercase normalisation has to carry this one too
+      // macOS reports the lowercase character ('c') for a plain Cmd+C
       closePrCommentDialog();
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true, cancelable: true }));
       out.lowercase = panel.classList.contains('open');
       closePrCommentDialog();
-      // Typing in a box: stands down, so a half-written line comment is never
-      // interrupted by a modal
+      // Typing in a box: stands down, so copy and a half-written comment are
+      // never interrupted by a modal
       const ta = document.getElementById('review-body');
       ta.focus();
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'C', metaKey: true, bubbles: true, cancelable: true }));
       out.whileTyping = panel.classList.contains('open');
       ta.blur();
+      // Text selected: copy wins, the dialog stays shut
+      const span = document.createElement('span');
+      span.textContent = 'a passage the reviewer wants to copy';
+      document.body.appendChild(span);
+      const range = document.createRange();
+      range.selectNodeContents(span);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'C', metaKey: true, bubbles: true, cancelable: true }));
+      out.withSelection = panel.classList.contains('open');
+      sel.removeAllRanges();
+      span.remove();
+      // Cmd+Shift+C is the review action: submit as comment, never the dialog
+      const origSubmit = window.submitReview;
+      const approve = document.getElementById('btn-approve');
+      const prevDisabled = approve.disabled;
+      approve.disabled = false;
+      let submitted = null;
+      window.submitReview = (t) => { submitted = t; };
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      window.submitReview = origSubmit;
+      approve.disabled = prevDisabled;
+      out.submittedByShift = submitted;
+      out.shiftOpenedDialog = panel.classList.contains('open');
       // No PR loaded: a toast, never a dialog
       currentPrNumber = null;
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'C', metaKey: true, bubbles: true, cancelable: true }));
       out.noPr = panel.classList.contains('open');
       out.toast = !!Array.from(document.querySelectorAll('#toast-container .toast'))
         .find(t => t.textContent.indexOf('No PR loaded') !== -1);
@@ -1972,10 +2018,13 @@ async function runTests() {
     })()
   `);
   const prShortcut = JSON.parse(prCommentShortcut || '{}');
-  assert('Cmd+Shift+M opens the Add PR Comment dialog', prShortcut.opens === true, prCommentShortcut);
-  assert('Cmd+Shift+M works with lowercase key (macOS)', prShortcut.lowercase === true, prCommentShortcut);
-  assert('Cmd+Shift+M stands down while typing in a box', prShortcut.whileTyping === false, prCommentShortcut);
-  assert('Cmd+Shift+M with no PR loaded toasts instead of opening', prShortcut.noPr === false && prShortcut.toast === true, prCommentShortcut);
+  assert('Cmd+C opens the Add PR Comment dialog', prShortcut.opens === true, prCommentShortcut);
+  assert('Cmd+C works with lowercase key (macOS)', prShortcut.lowercase === true, prCommentShortcut);
+  assert('Cmd+C stands down while typing in a box', prShortcut.whileTyping === false, prCommentShortcut);
+  assert('Cmd+C stands down while text is selected (copy wins)', prShortcut.withSelection === false, prCommentShortcut);
+  assert('Cmd+Shift+C submits the review as a comment, not the dialog',
+    prShortcut.submittedByShift === 'comment' && prShortcut.shiftOpenedDialog === false, prCommentShortcut);
+  assert('Cmd+C with no PR loaded toasts instead of opening', prShortcut.noPr === false && prShortcut.toast === true, prCommentShortcut);
 
   // TEST: Context expand buttons pass baseSha/headSha
   const contextExpandHasShas = await mainWindow.webContents.executeJavaScript(`

@@ -4952,12 +4952,15 @@ describe('AI Chat and Hermes profile', () => {
     // Approve / request changes / comment lost their Shift modifier
     expect(rendererSource).toMatch(/key === 'A' && isMeta && !e\.shiftKey && !isEditableTarget\(e\.target\)/);
     expect(rendererSource).toMatch(/key === 'R' && isMeta && !e\.shiftKey && !isEditableTarget\(e\.target\)/);
-    expect(rendererSource).toMatch(/key === 'C' && isMeta && !e\.altKey && !isEditableTarget\(e\.target\)/);
+    expect(rendererSource).toMatch(/key === 'C' && isMeta && !e\.shiftKey && !e\.altKey && !isEditableTarget\(e\.target\)/);
     // Reload moved to Cmd+Shift+R and still re-checks when no PR is loaded
     expect(rendererSource).toMatch(/key === 'R' && isMeta && e\.shiftKey[\s\S]{0,400}?recheckForNewPrs\(\)/);
     // The old shifted bindings are gone
     expect(rendererSource).not.toContain("// Cmd+Shift+A — Approve");
     expect(rendererSource).not.toContain("// Cmd+Shift+C — Comment");
+    // Cmd+Shift+C belongs to submitting the review; Cmd+C adds a PR comment
+    expect(rendererSource).toContain("// Cmd+C — Add PR comment");
+    expect(rendererSource).toContain("// Cmd+Shift+C — Submit review as comment");
     // Copy/select-all are protected while text is selected
     expect(rendererSource).toContain('function selectedText()');
     expect(rendererSource).toMatch(/!isEditableTarget\(e\.target\) && !selectedText\(\)/);
@@ -4969,7 +4972,7 @@ describe('AI Chat and Hermes profile', () => {
     expect(indexHtml).not.toContain('title="Cmd+Shift+R">Request Changes');
     expect(indexHtml).toContain('<kbd>⌘</kbd><kbd>A</kbd><span class="shortcut-desc">Approve PR</span>');
     expect(indexHtml).toContain('<kbd>⌘</kbd><kbd>R</kbd><span class="shortcut-desc">Request changes</span>');
-    expect(indexHtml).toContain('<kbd>⌘</kbd><kbd>C</kbd><span class="shortcut-desc">Submit review as comment</span>');
+    expect(indexHtml).toContain('<kbd>⌘</kbd><kbd>C</kbd><span class="shortcut-desc">Add PR comment</span>');
     expect(indexHtml).toContain('<kbd>⌘</kbd><kbd>Shift</kbd><kbd>R</kbd><span class="shortcut-desc">Reload current PR diff</span>');
   });
 
@@ -5457,9 +5460,9 @@ describe('PR description hotkey', () => {
   });
 });
 
-// ── Cmd+Shift+M: add a comment on the whole PR ──
+// ── Cmd+C adds a PR comment, Cmd+Shift+C submits the review as a comment ──
 
-describe('Cmd+Shift+M opens the Add PR Comment dialog', () => {
+describe('Cmd+C adds a PR comment and Cmd+Shift+C submits the review', () => {
   let rSrc;
   let mSrc;
   let hSrc;
@@ -5470,28 +5473,36 @@ describe('Cmd+Shift+M opens the Add PR Comment dialog', () => {
     hSrc = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   });
 
-  test('keydown handler binds Cmd/Ctrl+Shift+M to openPrCommentDialog', () => {
-    expect(rSrc).toContain("if (key === 'M' && isMeta && e.shiftKey && !e.altKey && !isEditableTarget(e.target))");
+  test('keydown handler binds Cmd/Ctrl+C to openPrCommentDialog', () => {
+    expect(rSrc).toContain("if (key === 'C' && isMeta && !e.shiftKey && !e.altKey && !isEditableTarget(e.target) && !selectedText())");
     // must open the SAME dialog the "+" in the All Comments panel opens
     expect(rSrc).toMatch(
-      /key === 'M' && isMeta && e\.shiftKey && !e\.altKey && !isEditableTarget\(e\.target\)\)[\s\S]{0,200}openPrCommentDialog\(\);/
+      /key === 'C' && isMeta && !e\.shiftKey && !e\.altKey && !isEditableTarget\(e\.target\) && !selectedText\(\)\)[\s\S]{0,200}openPrCommentDialog\(\);/
     );
     // no PR loaded -> a toast, never a dialog over the all-done screen
     expect(rSrc).toMatch(
-      /key === 'M' && isMeta[\s\S]{0,300}showToast\('No PR loaded', 'info', 2000\);/
+      /key === 'C' && isMeta[\s\S]{0,300}showToast\('No PR loaded', 'info', 2000\);/
     );
   });
 
-  test('Cmd+Shift+M is not already taken by a menu accelerator', () => {
-    expect(mSrc).not.toMatch(/accelerator:\s*'CmdOrCtrl\+Shift\+M'/);
+  test('keydown handler binds Cmd/Ctrl+Shift+C to submitReview(comment)', () => {
+    expect(rSrc).toMatch(
+      /key === 'C' && isMeta && e\.shiftKey && !e\.altKey && !isEditableTarget\(e\.target\) && !selectedText\(\)\)[\s\S]{0,200}submitReview\('comment'\);/
+    );
   });
 
-  test('shortcuts dialog advertises Cmd+Shift+M', () => {
-    expect(hSrc).toContain('<kbd>M</kbd><span class="shortcut-desc">Add PR comment</span>');
+  test('neither binding is taken by a menu accelerator', () => {
+    expect(mSrc).not.toMatch(/accelerator:\s*'CmdOrCtrl\+C'/);
+    expect(mSrc).not.toMatch(/accelerator:\s*'CmdOrCtrl\+Shift\+C'/);
+  });
+
+  test('shortcuts dialog advertises both', () => {
+    expect(hSrc).toContain('<kbd>⌘</kbd><kbd>C</kbd><span class="shortcut-desc">Add PR comment</span>');
+    expect(hSrc).toContain('<kbd>⌘</kbd><kbd>Shift</kbd><kbd>C</kbd><span class="shortcut-desc">Submit review as comment</span>');
   });
 
   test('the "+" button tooltip names the shortcut', () => {
-    expect(rSrc).toContain('Add a comment to the entire pull request (⌘⇧M)');
+    expect(rSrc).toContain('Add a comment to the entire pull request (⌘C)');
   });
 });
 

@@ -3290,24 +3290,24 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
-  // Cmd+C — Comment (submit review as comment, not line comment). Cmd+Shift+C
-  // still works as an alias. Copy wins inside a text field or while text is
-  // selected, so the usual copy gesture is never stolen.
-  if (key === 'C' && isMeta && !e.altKey && !isEditableTarget(e.target) && !selectedText()) {
+  // Cmd+C — Add PR comment: opens the whole-PR comment dialog, exactly like the
+  // "+" in the All Comments panel. Copy wins inside a text field or while text
+  // is selected, so the usual copy gesture is never stolen.
+  if (key === 'C' && isMeta && !e.shiftKey && !e.altKey && !isEditableTarget(e.target) && !selectedText()) {
+    e.preventDefault();
+    if (currentPrNumber) openPrCommentDialog();
+    else showToast('No PR loaded', 'info', 2000);
+    return;
+  }
+
+  // Cmd+Shift+C — Submit review as comment (the review action, not a line
+  // comment). Skipped while typing or while text is selected, so reading the
+  // diff never posts a review by accident.
+  if (key === 'C' && isMeta && e.shiftKey && !e.altKey && !isEditableTarget(e.target) && !selectedText()) {
     if (!btnApprove.disabled) {
       e.preventDefault();
       submitReview('comment');
     }
-    return;
-  }
-
-  // Cmd+Shift+M — Add PR comment: opens the whole-PR comment dialog, exactly
-  // like the "+" in the All Comments panel. Stands down while a box is being
-  // typed in, so it can never drop a modal on a half-written line comment.
-  if (key === 'M' && isMeta && e.shiftKey && !e.altKey && !isEditableTarget(e.target)) {
-    e.preventDefault();
-    if (currentPrNumber) openPrCommentDialog();
-    else showToast('No PR loaded', 'info', 2000);
     return;
   }
 
@@ -6213,7 +6213,7 @@ function commentsPanelHeader(countText) {
       <span>All Comments</span>
       <span class="c-header-right">
         <span style="font-size:11px;color:#8b949e">${countText}</span>
-        <button class="c-add-pr" title="Add a comment to the entire pull request (⌘⇧M)" aria-label="Add PR comment">+</button>
+        <button class="c-add-pr" title="Add a comment to the entire pull request (⌘C)" aria-label="Add PR comment">+</button>
       </span>
     </div>`;
 }
