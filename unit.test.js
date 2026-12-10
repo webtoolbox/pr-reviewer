@@ -7235,7 +7235,7 @@ describe('Rules target the reviewed PR repo (renderer)', () => {
       expect(attachSrc).toContain(": { ...i, code: '' }");
     });
 
-    test('the prompt carries the repo rule-writing style, not just a vague "be concise"', () => {
+    test('the prompt quotes the repo rule-writing style and shows the shape', () => {
       const mainSrc = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
       const start = mainSrc.indexOf("ipcMain.handle('propose-rules'");
       const body = mainSrc.substring(start, mainSrc.indexOf("ipcMain.handle('save-agent-rules'", start));
@@ -7243,13 +7243,7 @@ describe('Rules target the reviewed PR repo (renderer)', () => {
       // "Rules added to AGENTS.md or instruction files must be brief one-liners
       //  stating a general principle that applies to any feature."
       expect(body).toContain('must be brief one-liners stating a general principle that applies to any feature');
-      // a hard cap instead of "when possible"
-      expect(body).toContain('MUST be one sentence of 20 words or fewer');
       expect(body).not.toContain('one sentence each when possible');
-      // the habits that produced the too-long rules are named
-      expect(body).toContain('No semicolons, no dashes, no parentheses');
-      expect(body).toContain('no second half that restates the same idea');
-      expect(body).toContain('never the situation that triggered it');
       // and the shape is SHOWN, not only described
       expect(body).toContain('WRONG:');
       expect(body).toContain('RIGHT:');

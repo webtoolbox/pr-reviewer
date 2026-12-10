@@ -4605,10 +4605,7 @@ Analyze the feedback. For each piece of feedback:
    - If NO existing rule covers it, propose a NEW brief, generalized rule.
    - If an existing rule is too vague, too narrow, or only partially covers it, propose a MODIFICATION of that rule (type: "modify") that strengthens/generalizes it enough to prevent the feedback. A rule you can interpret either way is NOT sufficient coverage.
 2. Recommend which file it belongs in (AGENTS.md for general rules, or the appropriate referenced file for language-specific rules).
-3. Write every rule the way THIS repository writes rules. AGENTS.md says it outright: "Rules added to AGENTS.md or instruction files must be brief one-liners stating a general principle that applies to any feature." Follow that literally:
-   - ONE sentence, ONE clause. No semicolons, no dashes, no parentheses, no "for example" / "e.g.", no "instead of", and no second half that restates the same idea in other words.
-   - 20 words or fewer. Every rule in AGENTS.md is that short — match their shape.
-   - State the principle only, never the situation that triggered it: no "when X happens", no "a subroutine that ...", no examples in brackets.
+3. Write every rule the way THIS repository writes rules. AGENTS.md says it outright: "Rules added to AGENTS.md or instruction files must be brief one-liners stating a general principle that applies to any feature."
    - GENERALIZED: it must prevent the whole class of issue, not just this PR. No file names, function names, line numbers, or single scenarios.
    Same rule, written wrong and written right (the right column is the house style):
      WRONG: "Memoize a subroutine's result when it is called repeatedly with the same inputs and recomputing it is expensive — cache the result instead of recomputing it on each call; a subroutine that reads request-scoped state from the database (the session, settings, the logged-in member) loads it once and serves every later caller in the same request from that cached value."
@@ -4622,7 +4619,7 @@ IMPORTANT: Your entire response MUST be ONLY a valid JSON object. No markdown, n
 
 - \`type\` is "new" for a brand-new rule, or "modify" to change an existing rule. For "modify", \`existingRule\` must contain the EXACT current text of the rule being replaced, and \`rule\` must be the replacement text.
 - If all feedback is already fully covered by explicit rules, return: {"proposedRules": [], "availableFiles": [...]}
-Every \`rule\` MUST be one sentence of 20 words or fewer stating a general principle — anything longer is not acceptable, however accurate it is. \`reason\` is one short sentence too.`;
+`;
 
   return new Promise((resolve) => {
     // -Q (quiet) suppresses hermes' banner and box-drawing UI so the response is
