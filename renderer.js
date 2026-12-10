@@ -785,6 +785,7 @@ function loadDiff(content, filePath) {
   allExtensionsInDiff = extractExtensionsFromDiff(content);
   if (filePath) currentFilePath = filePath;
   comments = [];
+  expandedFiles.clear(); // manual expansions belong to the diff being replaced
   fileCommentCounts = {};
   parsedDiff = parseDiffLineNumbers(content);
 
@@ -896,6 +897,8 @@ function restoreDraft(draft) {
       renderLineCommentMarker(c);
     }
   }
+  // A restored comment must be visible: expand any collapsed file that holds one.
+  for (const c of comments) expandFileForComment(c.file);
   updateCommentCount();
   updateCommentNav();
   autoSaveDraft(); // Save immediately to confirm draft is valid
@@ -2428,6 +2431,9 @@ function submitComment() {
   } else {
     renderLineCommentMarker(comment);
   }
+  // A comment posted into a file that is collapsed (a filtered-out file the
+  // reviewer collapsed again while the form was open) must still be visible.
+  expandFileForComment(comment.file);
 
   commentTarget = null;
   updateCommentCount();
@@ -5263,6 +5269,13 @@ let currentSinceReviewRef = null;
 let currentResidueRanges = {}; // file -> {base, head} for conflicted files shown as residue
 const fileContextLevels = new Map(); // filename -> current context lines count
 const collapsedFiles = new Set(); // filenames the user has collapsed via the header toggle
+// Filenames the reviewer expanded BY HAND while the file was filtered out (hidden
+// extension, hidden path, or no hunks). collapseFilteredFiles() honours these, so a
+// filter re-application or a re-render cannot silently undo the expansion — which
+// used to hide the file body, and with it every comment marker the reviewer had put
+// on its lines, while the comment stayed listed in the All Comments panel. Cleared
+// when a new diff is loaded.
+const expandedFiles = new Set();
 
 // ===================== MULTI-REPO STATE =====================
 
@@ -5582,10 +5595,41 @@ if (origRenderFilteredDiff) {
   };
 }
 
+// True when the reviewer has a pending comment (line or file level) on this file.
+// The GitHub inline comments are rendered separately and are NOT in `comments`, so
+// this is exactly the reviewer's own unsent work.
+function fileHasReviewerComments(fileName) {
+  return comments.some(c => c.file === fileName);
+}
+
+// Expand the file that holds a comment. A filtered-out file renders collapsed (its
+// diff body hidden), which hides every marker inside it — so a comment restored from
+// a draft, or posted into a file that got collapsed in the meantime, would sit
+// invisible in the diff while still being listed in the All Comments panel. Called
+// when a comment is created or restored; it never reorders the diff (moving files
+// under the reviewer is worse than a file sitting where it is).
+function expandFileForComment(fileName) {
+  if (!fileName) return;
+  const wrapper = Array.from(diffContainer.querySelectorAll('.d2h-file-wrapper')).find(w => {
+    const nameEl = w.querySelector('.d2h-file-name');
+    return nameEl && nameEl.textContent.trim() === fileName;
+  });
+  if (!wrapper || !wrapper.classList.contains('filtered-collapsed')) return;
+  wrapper.classList.remove('filtered-collapsed');
+  collapsedFiles.delete(fileName);
+  expandedFiles.add(fileName);
+  const toggle = wrapper.querySelector('.file-collapse-toggle');
+  if (toggle) {
+    toggle.classList.remove('collapsed');
+    toggle.title = 'Collapse file';
+  }
+}
+
 // Collapse files matching excluded extensions plus hunk-less (binary) blocks —
 // same diff2html rendering, just hidden by default with a toggle icon on the
 // header. Both kinds render collapsed, so both are grouped at the end by
-// reorderCollapsedFilesLast().
+// reorderCollapsedFilesLast(). A file the reviewer expanded by hand, or one that
+// holds their own comments, is left expanded.
 function collapseFilteredFiles(excludedExts) {
   const fileWrappers = diffContainer.querySelectorAll('.d2h-file-wrapper');
   const noHunkFiles = extractFileNamesWithoutHunks(currentDiffContent);
@@ -5595,6 +5639,16 @@ function collapseFilteredFiles(excludedExts) {
     const fileName = fileNameEl.textContent.trim();
     const ext = fileFilterExtension(fileName);
     const shouldBeCollapsed = excludedExts.includes(ext) || noHunkFiles.has(fileName) || isFileHiddenByPath(fileName);
+
+    // Never auto-collapse a file the reviewer expanded by hand, or one that holds
+    // their own pending comments. Collapsing hides the diff body, so the comment
+    // markers inside it disappear from view while the comments stay listed in the
+    // All Comments panel — the reviewer reads that as a lost comment.
+    if (shouldBeCollapsed && (expandedFiles.has(fileName) || fileHasReviewerComments(fileName))) {
+      wrapper.classList.remove('filtered-collapsed');
+      collapsedFiles.delete(fileName);
+      continue;
+    }
 
     // Expanded files: ensure they're expanded and don't have a stale toggle.
     if (!shouldBeCollapsed) {
@@ -5641,8 +5695,16 @@ function addFileCollapseToggleForWrapper(wrapper, fileName) {
     e.stopPropagation();
     e.preventDefault();
     const collapsed = wrapper.classList.toggle('filtered-collapsed');
-    if (collapsed) collapsedFiles.add(fileName);
-    else collapsedFiles.delete(fileName);
+    if (collapsed) {
+      collapsedFiles.add(fileName);
+      expandedFiles.delete(fileName);
+    } else {
+      collapsedFiles.delete(fileName);
+      // Remember a manual expansion of a filtered-out file: without this the next
+      // filter re-application or re-render collapses the file again and the
+      // reviewer's comments on its lines vanish from the diff.
+      expandedFiles.add(fileName);
+    }
     toggle.classList.toggle('collapsed', collapsed);
     toggle.title = collapsed ? 'Expand file' : 'Collapse file';
     // NO reorderCollapsedFilesLast() here, on purpose. Regrouping moved the very

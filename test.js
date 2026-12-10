@@ -451,6 +451,117 @@ async function runTests() {
     closeCommentDialog();
   `);
 
+  // TEST 23g: a comment on a line inside a filtered-out (collapsed) file must not
+  // vanish from the diff when the filter is re-applied. Collapsing hides the file
+  // body, so the marker disappears from view while the comment stays listed in the
+  // All Comments panel — which reads as a lost comment. A hand expansion of a
+  // filtered-out file is remembered, and a file holding a pending comment is never
+  // auto-collapsed.
+  const collapseKeepsComments = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      if (typeof collapseFilteredFiles !== 'function') return { skipped: 'no collapseFilteredFiles' };
+      const lineComment = comments.find(c => c.level !== 'file');
+      if (!lineComment) return { skipped: 'no line comment' };
+      const file = lineComment.file;
+      const wrapper = Array.from(document.querySelectorAll('.d2h-file-wrapper'))
+        .find(w => w.querySelector('.d2h-file-name').textContent.trim() === file);
+      if (!wrapper) return { skipped: 'no wrapper for ' + file };
+      if (typeof addFileCollapseToggles === 'function') addFileCollapseToggles();
+      const ext = fileFilterExtension(file);
+      const savedHidden = hiddenExtensions.slice();
+      hiddenExtensions = savedHidden.concat(ext);
+      const body = () => wrapper.querySelector('.d2h-file-diff');
+      const bodyVisible = () => !!body() && getComputedStyle(body()).display !== 'none';
+      const markerInWrapper = () => Array.from(document.querySelectorAll('.line-comment-marker'))
+        .some(m => m.closest('.d2h-file-wrapper') === wrapper);
+
+      // Baseline: with no pending comment on it, the file collapses like any other
+      // filtered-out file (the filter still works).
+      const removed = [];
+      for (let i = comments.length - 1; i >= 0; i--) {
+        if (comments[i].file === file) removed.push(comments.splice(i, 1)[0]);
+      }
+      expandedFiles.clear();
+      collapseFilteredFiles([ext]);
+      const collapsesWithoutComment = !bodyVisible();
+
+      // The reviewer expands the file by hand to comment on one of its lines.
+      wrapper.querySelector('.file-collapse-toggle').click();
+      const expandedByHand = bodyVisible() && expandedFiles.has(file);
+
+      // Re-applying the filter (funnel checkbox, Select all, Select none, a
+      // Preferences save or any re-render) must not undo that expansion.
+      collapseFilteredFiles([ext]);
+      const survivesFilterReapply = bodyVisible() && !collapsedFiles.has(file);
+
+      // A file holding a pending comment is never auto-collapsed.
+      removed.forEach(c => comments.push(c));
+      expandedFiles.clear();
+      collapseFilteredFiles([ext]);
+      const keepsCommentedFileVisible = bodyVisible() && markerInWrapper();
+
+      // Leave the suite exactly as we found it.
+      expandedFiles.clear();
+      collapsedFiles.clear();
+      hiddenExtensions = savedHidden;
+      collapseFilteredFiles([]);
+      if (typeof addFileCollapseToggles === 'function') addFileCollapseToggles();
+
+      return { collapsesWithoutComment, expandedByHand, survivesFilterReapply,
+               keepsCommentedFileVisible, markers: document.querySelectorAll('.line-comment-marker').length };
+    })()
+  `);
+  assert('A filtered-out file with no comment on it still collapses',
+    collapseKeepsComments.collapsesWithoutComment === true, JSON.stringify(collapseKeepsComments));
+  assert('Expanding a filtered-out file by hand is remembered',
+    collapseKeepsComments.expandedByHand === true, JSON.stringify(collapseKeepsComments));
+  assert('Re-applying the filter does not undo a hand expansion',
+    collapseKeepsComments.survivesFilterReapply === true, JSON.stringify(collapseKeepsComments));
+  assert('A file holding a pending comment keeps its diff (and marker) visible',
+    collapseKeepsComments.keepsCommentedFileVisible === true, JSON.stringify(collapseKeepsComments));
+
+  // TEST 23h: a comment on a file that is collapsed (restored from a draft, or
+  // posted while the file was collapsed) expands that file, so the comment is
+  // visible in the diff instead of hidden inside a collapsed diff body.
+  const restoreExpandsFile = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      if (typeof expandFileForComment !== 'function') return { skipped: 'no expandFileForComment' };
+      const lineComment = comments.find(c => c.level !== 'file');
+      if (!lineComment) return { skipped: 'no line comment' };
+      const file = lineComment.file;
+      const wrapper = Array.from(document.querySelectorAll('.d2h-file-wrapper'))
+        .find(w => w.querySelector('.d2h-file-name').textContent.trim() === file);
+      if (!wrapper) return { skipped: 'no wrapper for ' + file };
+      if (typeof addFileCollapseToggles === 'function') addFileCollapseToggles();
+      const body = () => wrapper.querySelector('.d2h-file-diff');
+      const bodyVisible = () => !!body() && getComputedStyle(body()).display !== 'none';
+
+      // The file is collapsed (filtered out) while the comment is restored.
+      collapseFileWrapper(wrapper, file);
+      const collapsedFirst = !bodyVisible() && collapsedFiles.has(file);
+      expandFileForComment(file);
+      const expandedAfter = bodyVisible() && expandedFiles.has(file) && !collapsedFiles.has(file);
+      const markerInWrapper = Array.from(document.querySelectorAll('.line-comment-marker'))
+        .some(m => m.closest('.d2h-file-wrapper') === wrapper);
+      const toggle = wrapper.querySelector('.file-collapse-toggle');
+      const toggleOk = !toggle || (!toggle.classList.contains('collapsed') && toggle.title === 'Collapse file');
+
+      // Leave the suite exactly as we found it.
+      expandedFiles.clear();
+      collapsedFiles.clear();
+      collapseFilteredFiles([]);
+      if (typeof addFileCollapseToggles === 'function') addFileCollapseToggles();
+
+      return { collapsedFirst, expandedAfter, markerInWrapper, toggleOk };
+    })()
+  `);
+  assert('A collapsed file is expanded when it holds a comment',
+    restoreExpandsFile.collapsedFirst === true && restoreExpandsFile.expandedAfter === true,
+    JSON.stringify(restoreExpandsFile));
+  assert('Expanding a commented file keeps its marker and its toggle in sync',
+    restoreExpandsFile.markerInWrapper === true && restoreExpandsFile.toggleOk === true,
+    JSON.stringify(restoreExpandsFile));
+
 
   // TEST 24: Review body textarea works
   const textareaTest = await mainWindow.webContents.executeJavaScript(`
@@ -2444,6 +2555,7 @@ async function runTests() {
       // Give each wrapper a clean expanded state and add toggles to all headers
       document.querySelectorAll('.d2h-file-wrapper').forEach(w => w.classList.remove('filtered-collapsed'));
       collapsedFiles.clear();
+      expandedFiles.clear();
       addFileCollapseToggles();
       const wrappers = Array.from(document.querySelectorAll('.d2h-file-wrapper'));
       if (wrappers.length === 0) return 'no-wrappers';
@@ -2475,6 +2587,7 @@ async function runTests() {
       hiddenPathPatterns = [];
       document.querySelectorAll('.d2h-file-wrapper').forEach(w => w.classList.remove('filtered-collapsed'));
       collapsedFiles.clear();
+      expandedFiles.clear();
       addFileCollapseToggles();
       const wrappers = () => Array.from(document.querySelectorAll('.d2h-file-wrapper'));
       const names = () => wrappers().map(w => {
@@ -2497,6 +2610,7 @@ async function runTests() {
       const reset = () => {
         document.querySelectorAll('.d2h-file-wrapper').forEach(w => w.classList.remove('filtered-collapsed'));
         collapsedFiles.clear();
+        expandedFiles.clear();
         addFileCollapseToggles();
       };
       reset();

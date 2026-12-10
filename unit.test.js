@@ -5131,6 +5131,69 @@ describe('Collapsed files reorder to end', () => {
     const swapSrc = rendererSource.substring(swapStart, swapEnd);
     expect(swapSrc).toContain('extractFileNamesWithoutHunks(currentDiffContent)');
   });
+
+  test('a file holding the reviewer\'s comments is never auto-collapsed', () => {
+    // Collapsing a file hides its diff body, and with it every comment marker on
+    // its lines, while the comments stay listed in the All Comments panel. The
+    // reviewer reads that as a lost comment.
+    const fnStart = rendererSource.indexOf('function collapseFilteredFiles(');
+    const fnEnd = rendererSource.indexOf('\nfunction addFileCollapseToggles()', fnStart);
+    expect(fnStart).toBeGreaterThan(-1);
+    const fnSrc = rendererSource.substring(fnStart, fnEnd);
+    expect(fnSrc).toContain('fileHasReviewerComments(fileName)');
+    expect(fnSrc).toContain('expandedFiles.has(fileName)');
+    // The guard must run before the file is collapsed, and it must also clear the
+    // collapsed bookkeeping so the toggle and collapsedFiles agree.
+    const guardIdx = fnSrc.indexOf('expandedFiles.has(fileName)');
+    const collapseIdx = fnSrc.indexOf('collapseFileWrapper(wrapper, fileName)');
+    expect(guardIdx).toBeGreaterThan(-1);
+    expect(collapseIdx).toBeGreaterThan(guardIdx);
+    expect(fnSrc.substring(guardIdx, collapseIdx)).toContain('collapsedFiles.delete(fileName)');
+
+    // fileHasReviewerComments reads the reviewer's own pending comments only —
+    // the GitHub inline comments are rendered separately and are not in `comments`.
+    const helperStart = rendererSource.indexOf('function fileHasReviewerComments(');
+    expect(helperStart).toBeGreaterThan(-1);
+    const helperSrc = rendererSource.substring(helperStart, rendererSource.indexOf('\n}', helperStart) + 2);
+    expect(helperSrc).toContain('comments.some(c => c.file === fileName)');
+  });
+
+  test('a comment restored or posted into a collapsed file expands that file', () => {
+    // A filtered-out file renders collapsed, so a restored draft comment on one of
+    // its lines was invisible in the diff (still listed in the All Comments panel).
+    expect(rendererSource).toContain('function expandFileForComment(');
+    const fnStart = rendererSource.indexOf('function expandFileForComment(');
+    const fnSrc = rendererSource.substring(fnStart, rendererSource.indexOf('\n}', fnStart) + 2);
+    expect(fnSrc).toContain("classList.remove('filtered-collapsed')");
+    expect(fnSrc).toContain('collapsedFiles.delete(fileName)');
+    expect(fnSrc).toContain('expandedFiles.add(fileName)');
+    // Never reorder: moving files under the reviewer is worse than leaving them.
+    expect(fnSrc).not.toContain('reorderCollapsedFilesLast');
+
+    // Wired into both paths that create a comment.
+    const restoreStart = rendererSource.indexOf('function restoreDraft(');
+    const restoreSrc = rendererSource.substring(restoreStart, rendererSource.indexOf('function fetchAndDisplayReviewComments', restoreStart));
+    expect(restoreSrc).toContain('expandFileForComment(c.file)');
+    const submitStart = rendererSource.indexOf('function submitComment(');
+    const submitSrc = rendererSource.substring(submitStart, rendererSource.indexOf('function renderLineCommentMarker(', submitStart));
+    expect(submitSrc).toContain('expandFileForComment(comment.file)');
+  });
+
+  test('a hand expansion of a filtered-out file is remembered and reset per diff', () => {
+    // The expand toggle records the file in expandedFiles, so a filter
+    // re-application or a re-render cannot silently re-collapse it.
+    const toggleStart = rendererSource.indexOf('function addFileCollapseToggleForWrapper(');
+    const toggleEnd = rendererSource.indexOf('function collapseFileWrapper(', toggleStart);
+    const toggleSrc = rendererSource.substring(toggleStart, toggleEnd);
+    expect(toggleSrc).toContain('expandedFiles.add(fileName)');
+    expect(toggleSrc).toContain('expandedFiles.delete(fileName)');
+
+    expect(rendererSource).toContain('const expandedFiles = new Set()');
+    // A new diff starts with no remembered expansions.
+    const loadStart = rendererSource.indexOf('function loadDiff(');
+    const loadSrc = rendererSource.substring(loadStart, loadStart + 3000);
+    expect(loadSrc).toContain('expandedFiles.clear()');
+  });
 });
 
 // ── Function preview popover ──
