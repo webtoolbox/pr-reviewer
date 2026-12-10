@@ -7046,7 +7046,8 @@ describe('Rules target the reviewed PR repo (main process)', () => {
 
   test('the proposal names the reviewed repo instead of appConfig', () => {
     const start = mainSource.indexOf("ipcMain.handle('propose-rules'");
-    const proposeBody = mainSource.substring(start, start + 6000);
+    // up to the NEXT handler, so the window never truncates when the prompt grows
+    const proposeBody = mainSource.substring(start, mainSource.indexOf("ipcMain.handle('save-agent-rules'", start));
     expect(proposeBody).toContain('for the ${owner}/${repo} repository');
     expect(proposeBody).toContain('const target = resolveRulesRepo(data && data.repo)');
     // The analysis answers from the prompt alone — no checkout, no tools.
@@ -7194,7 +7195,8 @@ describe('Rules target the reviewed PR repo (renderer)', () => {
     test('propose-rules puts the code in the prompt', () => {
       const mainSrc = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
       const start = mainSrc.indexOf("ipcMain.handle('propose-rules'");
-      const body = mainSrc.substring(start, start + 3500);
+      // up to the NEXT handler, so the window never truncates when the prompt grows
+      const body = mainSrc.substring(start, mainSrc.indexOf("ipcMain.handle('save-agent-rules'", start));
       expect(body).toContain('if (!f.code) return head;');
       expect(body).toContain('Code under review (unified diff around that line');
       expect(body).toContain('Ground every rule in the code shown with the feedback');
@@ -7203,8 +7205,8 @@ describe('Rules target the reviewed PR repo (renderer)', () => {
     test('a PR-level comment is labelled in the prompt, not printed as a null file', () => {
       const mainSrc = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
       const start = mainSrc.indexOf("ipcMain.handle('propose-rules'");
-      // wide enough to reach the numbered instructions, which sit past the prompt's preamble
-      const body = mainSrc.substring(start, start + 8000);
+      // up to the NEXT handler: the numbered instructions sit past the prompt's preamble
+      const body = mainSrc.substring(start, mainSrc.indexOf("ipcMain.handle('save-agent-rules'", start));
       // no file -> the overall PR comment, never "null" where a file belongs
       expect(body).toContain(": '[overall PR comment]'");
       // and the prompt says how to treat it (there is no snippet to ground on)
@@ -7231,6 +7233,27 @@ describe('Rules target the reviewed PR repo (renderer)', () => {
       const attachSrc = extractFunctionBody(rendererSource, 'attachFeedbackCodeContext');
       expect(attachSrc).toContain('i.file');
       expect(attachSrc).toContain(": { ...i, code: '' }");
+    });
+
+    test('the prompt carries the repo rule-writing style, not just a vague "be concise"', () => {
+      const mainSrc = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+      const start = mainSrc.indexOf("ipcMain.handle('propose-rules'");
+      const body = mainSrc.substring(start, mainSrc.indexOf("ipcMain.handle('save-agent-rules'", start));
+      // AGENTS.md's own requirement, quoted so the model cannot miss it:
+      // "Rules added to AGENTS.md or instruction files must be brief one-liners
+      //  stating a general principle that applies to any feature."
+      expect(body).toContain('must be brief one-liners stating a general principle that applies to any feature');
+      // a hard cap instead of "when possible"
+      expect(body).toContain('MUST be one sentence of 20 words or fewer');
+      expect(body).not.toContain('one sentence each when possible');
+      // the habits that produced the too-long rules are named
+      expect(body).toContain('No semicolons, no dashes, no parentheses');
+      expect(body).toContain('no second half that restates the same idea');
+      expect(body).toContain('never the situation that triggered it');
+      // and the shape is SHOWN, not only described
+      expect(body).toContain('WRONG:');
+      expect(body).toContain('RIGHT:');
+      expect(body).toContain('Cache a value the first time it is computed and reuse it for the rest of the request.');
     });
   });
 
