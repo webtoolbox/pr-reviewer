@@ -3301,6 +3301,16 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
+  // Cmd+Shift+M — Add PR comment: opens the whole-PR comment dialog, exactly
+  // like the "+" in the All Comments panel. Stands down while a box is being
+  // typed in, so it can never drop a modal on a half-written line comment.
+  if (key === 'M' && isMeta && e.shiftKey && !e.altKey && !isEditableTarget(e.target)) {
+    e.preventDefault();
+    if (currentPrNumber) openPrCommentDialog();
+    else showToast('No PR loaded', 'info', 2000);
+    return;
+  }
+
   // Cmd+Shift+Enter — Submit review as comment (unless a line comment form is open)
   if (e.key === 'Enter' && isMeta && e.shiftKey) {
     e.preventDefault();
@@ -6203,7 +6213,7 @@ function commentsPanelHeader(countText) {
       <span>All Comments</span>
       <span class="c-header-right">
         <span style="font-size:11px;color:#8b949e">${countText}</span>
-        <button class="c-add-pr" title="Add a comment to the entire pull request" aria-label="Add PR comment">+</button>
+        <button class="c-add-pr" title="Add a comment to the entire pull request (⌘⇧M)" aria-label="Add PR comment">+</button>
       </span>
     </div>`;
 }

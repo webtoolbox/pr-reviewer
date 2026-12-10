@@ -232,6 +232,45 @@ app.whenReady().then(async () => {
           return { displayAfterEscape: overlay.style.display };
         })()
       `);
+
+      // ---- E: Cmd+Shift+M opens the Add PR Comment dialog, and the shortcut
+      //         list advertises it ----
+      report.shortcut = await js(`
+        (() => {
+          currentPrNumber = 4321;
+          const panel = document.getElementById('pr-comment-panel');
+          closePrCommentDialog();
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+          const openedByShortcut = panel.classList.contains('open');
+          closePrCommentDialog();
+          openShortcutsDialog();
+          const overlay = document.getElementById('shortcuts-overlay');
+          const row = [...overlay.querySelectorAll('.shortcut-row')].find(r => r.textContent.indexOf('Add PR comment') !== -1);
+          const rr = row.getBoundingClientRect();
+          const dlg = document.querySelector('.shortcuts-dialog').getBoundingClientRect();
+          return {
+            openedByShortcut: openedByShortcut,
+            shortcutRow: row ? row.textContent.trim() : null,
+            rowVisible: rr.width > 0 && rr.height > 0,
+            dialogRect: { x: Math.round(dlg.left) - 10, y: Math.round(dlg.top) - 10, w: Math.round(dlg.width) + 20, h: Math.round(dlg.height) + 20 }
+          };
+        })()
+      `);
+      await sleep(300);
+      let sc = await w.capturePage();
+      fs.writeFileSync(p.join(SHOTS, 'shortcuts-full.png'), sc.toPNG());
+      const scScale = sc.getSize().width / 1400;
+      const sr = report.shortcut.dialogRect;
+      sc = sc.crop({
+        x: Math.round(Math.max(0, sr.x * scScale)),
+        y: Math.round(Math.max(0, sr.y * scScale)),
+        width: Math.round(Math.min(sc.getSize().width - Math.max(0, sr.x * scScale), sr.w * scScale)),
+        height: Math.round(Math.min(sc.getSize().height - Math.max(0, sr.y * scScale), sr.h * scScale))
+      });
+      fs.writeFileSync(p.join(SHOTS, 'shortcuts-dialog.png'), sc.toPNG());
+      report.shortcutsClosed = await js(`
+        (() => { closeShortcutsDialog(); return document.getElementById('shortcuts-overlay').style.display; })()
+      `);
     } catch (err) {
       report.error = err && err.message;
     }

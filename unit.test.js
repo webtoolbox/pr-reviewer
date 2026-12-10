@@ -5457,6 +5457,44 @@ describe('PR description hotkey', () => {
   });
 });
 
+// ── Cmd+Shift+M: add a comment on the whole PR ──
+
+describe('Cmd+Shift+M opens the Add PR Comment dialog', () => {
+  let rSrc;
+  let mSrc;
+  let hSrc;
+
+  beforeAll(() => {
+    rSrc = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+    mSrc = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+    hSrc = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  });
+
+  test('keydown handler binds Cmd/Ctrl+Shift+M to openPrCommentDialog', () => {
+    expect(rSrc).toContain("if (key === 'M' && isMeta && e.shiftKey && !e.altKey && !isEditableTarget(e.target))");
+    // must open the SAME dialog the "+" in the All Comments panel opens
+    expect(rSrc).toMatch(
+      /key === 'M' && isMeta && e\.shiftKey && !e\.altKey && !isEditableTarget\(e\.target\)\)[\s\S]{0,200}openPrCommentDialog\(\);/
+    );
+    // no PR loaded -> a toast, never a dialog over the all-done screen
+    expect(rSrc).toMatch(
+      /key === 'M' && isMeta[\s\S]{0,300}showToast\('No PR loaded', 'info', 2000\);/
+    );
+  });
+
+  test('Cmd+Shift+M is not already taken by a menu accelerator', () => {
+    expect(mSrc).not.toMatch(/accelerator:\s*'CmdOrCtrl\+Shift\+M'/);
+  });
+
+  test('shortcuts dialog advertises Cmd+Shift+M', () => {
+    expect(hSrc).toContain('<kbd>M</kbd><span class="shortcut-desc">Add PR comment</span>');
+  });
+
+  test('the "+" button tooltip names the shortcut', () => {
+    expect(rSrc).toContain('Add a comment to the entire pull request (⌘⇧M)');
+  });
+});
+
 // ── Contributor line: full list immediately, merge-only users dropped later ──
 
 describe('Contributor refinement', () => {

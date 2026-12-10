@@ -1929,6 +1929,54 @@ async function runTests() {
     guards.idle && guards.idle.approveClicks === 1 && guards.idle.requestClicks === 1 && guards.idle.submitted === 'comment',
     shortcutGuards);
 
+  // TEST: Cmd+Shift+M opens the Add PR Comment dialog — the same dialog the
+  // "+" in the All Comments panel opens. It must stand down while a box is
+  // being typed in, and ask for a PR instead of opening over the all-done
+  // screen when none is loaded.
+  const prCommentShortcut = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      const panel = document.getElementById('pr-comment-panel');
+      const savedPr = currentPrNumber;
+      const out = {};
+      if (panel.classList.contains('open')) closePrCommentDialog();
+      currentPrNumber = 42;
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      out.opens = panel.classList.contains('open');
+      // macOS reports the UNSHIFTED character with Cmd+Shift held ('m'), so the
+      // handler's uppercase normalisation has to carry this one too
+      closePrCommentDialog();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      out.lowercase = panel.classList.contains('open');
+      closePrCommentDialog();
+      // Typing in a box: stands down, so a half-written line comment is never
+      // interrupted by a modal
+      const ta = document.getElementById('review-body');
+      ta.focus();
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      out.whileTyping = panel.classList.contains('open');
+      ta.blur();
+      // No PR loaded: a toast, never a dialog
+      currentPrNumber = null;
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      out.noPr = panel.classList.contains('open');
+      out.toast = !!Array.from(document.querySelectorAll('#toast-container .toast'))
+        .find(t => t.textContent.indexOf('No PR loaded') !== -1);
+      document.getElementById('toast-container').innerHTML = '';
+      closePrCommentDialog();
+      closeCommentsPanel();
+      currentPrNumber = savedPr;
+      // openPrCommentDialog() focuses the box on a 0ms timer: clear it out so a
+      // later test never sees a surprise focus
+      setTimeout(() => { const rb = document.getElementById('review-body'); if (rb) rb.blur(); }, 20);
+      return JSON.stringify(out);
+    })()
+  `);
+  const prShortcut = JSON.parse(prCommentShortcut || '{}');
+  assert('Cmd+Shift+M opens the Add PR Comment dialog', prShortcut.opens === true, prCommentShortcut);
+  assert('Cmd+Shift+M works with lowercase key (macOS)', prShortcut.lowercase === true, prCommentShortcut);
+  assert('Cmd+Shift+M stands down while typing in a box', prShortcut.whileTyping === false, prCommentShortcut);
+  assert('Cmd+Shift+M with no PR loaded toasts instead of opening', prShortcut.noPr === false && prShortcut.toast === true, prCommentShortcut);
+
   // TEST: Context expand buttons pass baseSha/headSha
   const contextExpandHasShas = await mainWindow.webContents.executeJavaScript(`
     (() => {
