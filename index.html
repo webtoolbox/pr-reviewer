@@ -975,10 +975,20 @@
       width: 560px; max-width: 90vw; flex-direction: column; overflow: hidden;
     }
     #pr-comment-panel.open { display: flex; }
+    /* The title bar is the drag handle: the dialog is moved out of the way of
+       the diff or the description pane the reviewer is reading. Text in the
+       header must not be selectable, or a drag paints a selection over it. */
     #pr-comment-panel .pr-comment-header {
       padding: 10px 14px; font-size: 13px; color: #c9d1d9; font-weight: 600;
       border-bottom: 1px solid #21262d; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;
+      cursor: move; user-select: none; -webkit-user-select: none;
     }
+    /* A description pane the dialog was opened from is lifted above the
+       backdrop, and the dialog above the pane: the reviewer keeps the passage
+       they are commenting on in front of them, undimmed and scrollable, while
+       the dialog floats over it (and can be dragged clear of it). */
+    #pr-desc-dropdown.above-backdrop { z-index: 1101; }
+    #pr-comment-panel.above-desc-pane { z-index: 1102; }
     #pr-comment-panel .pr-comment-close {
       background: none; border: none; color: #8b949e; cursor: pointer;
       font-size: 16px; line-height: 1; padding: 2px 6px; border-radius: 6px;

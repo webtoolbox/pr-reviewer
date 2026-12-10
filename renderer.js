@@ -242,10 +242,14 @@ function populateFileSidebar() {
     const nameEl = wrapper.querySelector('.d2h-file-name');
     if (!nameEl) return;
     const fileName = nameEl.textContent.trim();
-    // NOTE: Do NOT skip filtered-out extensions here. The sidebar lists every
-    // file in the diff (regardless of the extension filter) so the user can see
-    // all files changed and toggle them. The extension filter only collapses the
-    // corresponding wrappers in the main diff area.
+    // Filtered-out files get no row here: the left panel maps what is on screen,
+    // so a file the extension filter (or diff.hiddenPaths) took out of the diff
+    // is not listed either. `index` stays the wrapper's position in the FULL
+    // list — it is a fallback for scrolling, not a row number.
+    if (isFileFilteredOut(fileName)) return;
+    // The toolbar's name filter takes files out of the left panel as well, so a
+    // re-render (extension toggle, file swap) cannot resurrect them.
+    if (currentNameFilter && !fileName.toLowerCase().includes(currentNameFilter)) return;
 
     // Extract +/- counts
     const header = wrapper.querySelector('.d2h-file-header');
@@ -463,46 +467,61 @@ function populateFileSidebar() {
   if (filterInput && !filterInput._sidebarFilterBound) {
     filterInput.value = '';
     filterInput._sidebarFilterBound = true;
-    filterInput.addEventListener('input', () => {
-      const query = filterInput.value.toLowerCase().trim();
-      const allFileRows = fileSidebarList.querySelectorAll('.sidebar-file-row');
-      const allFolderGroups = fileSidebarList.querySelectorAll('.sidebar-folder-group');
-
-      if (!query) {
-        // Show everything
-        allFileRows.forEach(row => row.style.display = '');
-        allFolderGroups.forEach(g => {
-          g.style.display = '';
-          const filesContainer = g.querySelector('.sidebar-folder-files');
-          if (filesContainer) filesContainer.style.display = '';
-        });
-        return;
-      }
-
-      // Hide all folders first
-      allFolderGroups.forEach(g => g.style.display = 'none');
-
-      // Show files matching query and their parent folders
-      allFileRows.forEach(row => {
-        const fileName = (row.title || '').toLowerCase();
-        if (fileName.includes(query)) {
-          row.style.display = '';
-          // Show parent folder
-          let parent = row.parentElement;
-          while (parent && parent !== fileSidebarList) {
-            if (parent.classList && parent.classList.contains('sidebar-folder-group')) {
-              parent.style.display = '';
-              const filesContainer = parent.querySelector('.sidebar-folder-files');
-              if (filesContainer) filesContainer.style.display = '';
-            }
-            parent = parent.parentElement;
-          }
-        } else {
-          row.style.display = 'none';
-        }
-      });
-    });
+    filterInput.addEventListener('input', applySidebarRowFilter);
   }
+
+  // The rows were just rebuilt, so the search box and the toolbar's name filter
+  // have to be applied to them again — a re-render used to drop the search box's
+  // own query and list every file again.
+  applySidebarRowFilter();
+}
+
+// The left panel lists the files that are actually on screen, so a row has to
+// survive BOTH filters: the sidebar's own search box and the toolbar's "Filter
+// files by name..." box. Both are live — typing in either one hides and re-shows
+// rows in place, without a re-render.
+function applySidebarRowFilter() {
+  if (!fileSidebarList) return;
+  const searchInput = document.getElementById('file-sidebar-filter');
+  const query = searchInput ? searchInput.value.toLowerCase().trim() : '';
+  const nameFilter = currentNameFilter || '';
+  const allFileRows = fileSidebarList.querySelectorAll('.sidebar-file-row');
+  const allFolderGroups = fileSidebarList.querySelectorAll('.sidebar-folder-group');
+
+  if (!query && !nameFilter) {
+    // Show everything
+    allFileRows.forEach(row => row.style.display = '');
+    allFolderGroups.forEach(g => {
+      g.style.display = '';
+      const filesContainer = g.querySelector('.sidebar-folder-files');
+      if (filesContainer) filesContainer.style.display = '';
+    });
+    return;
+  }
+
+  // Hide all folders first
+  allFolderGroups.forEach(g => g.style.display = 'none');
+
+  // Show files matching both queries and their parent folders
+  allFileRows.forEach(row => {
+    const fileName = (row.title || '').toLowerCase();
+    const matches = (!query || fileName.includes(query)) && (!nameFilter || fileName.includes(nameFilter));
+    if (matches) {
+      row.style.display = '';
+      // Show parent folder
+      let parent = row.parentElement;
+      while (parent && parent !== fileSidebarList) {
+        if (parent.classList && parent.classList.contains('sidebar-folder-group')) {
+          parent.style.display = '';
+          const filesContainer = parent.querySelector('.sidebar-folder-files');
+          if (filesContainer) filesContainer.style.display = '';
+        }
+        parent = parent.parentElement;
+      }
+    } else {
+      row.style.display = 'none';
+    }
+  });
 }
 
 function hideFileSidebar() {
@@ -2109,7 +2128,7 @@ function renderSingleFileInPlace(fileName, fileDiff) {
 
   // Preserve collapsed state for filtered-out files (hidden extension or hidden
   // path) and for hunk-less (binary) blocks, which always render collapsed
-  const ext = fileName.includes('.') ? '.' + fileName.split('.').pop() : '';
+  const ext = fileFilterExtension(fileName);
   const excludedExts = extractExtensionsFromDiff(currentDiffContent).filter(e => hiddenExtensions.includes(e));
   if (excludedExts.includes(ext) || extractFileNamesWithoutHunks(currentDiffContent).has(fileName) || isFileHiddenByPath(fileName)) {
     collapseFileWrapper(newWrapper, fileName);
@@ -3164,6 +3183,14 @@ document.addEventListener('keydown', (e) => {
 
   // Escape — close comment form (or the find bar if open)
   if (e.key === 'Escape') {
+    // The rules proposal dialog is a modal over everything else: Esc closes it
+    // first, exactly like its Cancel button (the proposals were never saved).
+    const rulesOverlayEl = document.getElementById('rules-overlay');
+    if (rulesOverlayEl && rulesOverlayEl.style.display === 'flex') {
+      e.preventDefault();
+      closeRulesDialog();
+      return;
+    }
     // Full-file viewer is a modal: Esc closes its find bar first, then it.
     if (isFileViewerOpen()) {
       e.preventDefault();
@@ -4972,6 +4999,23 @@ function isFileHiddenByPath(fileName) {
   return HiddenPaths.isHiddenPath(fileName, hiddenPathPatterns);
 }
 
+// The extension a file is filtered by — '.pm', '.css', and '' for a path with no
+// dot in it. extractExtensionsFromDiff builds the same string for the funnel's
+// checkbox list, so this is the one notion of "extension" for the extension
+// filter, the diff collapse and the file sidebar.
+function fileFilterExtension(fileName) {
+  return (fileName && fileName.includes('.')) ? '.' + fileName.split('.').pop() : '';
+}
+
+// True when the filters take this file out of the review: its extension is
+// unchecked in the funnel, or its path matches a configured diff.hiddenPaths
+// glob. The sidebar lists no row for such a file and the diff collapses it.
+function isFileFilteredOut(fileName) {
+  if (!fileName) return false;
+  if (isFileHiddenByPath(fileName)) return true;
+  return hiddenExtensions.includes(fileFilterExtension(fileName));
+}
+
 function saveHiddenExtensions() {
   try {
     localStorage.setItem('pr-reviewer-hidden-extensions', JSON.stringify(hiddenExtensions));
@@ -5153,7 +5197,7 @@ function applyFileNameFilter() {
     // Also check extension filter
     let matchesExt = true;
     if (excludedExts.length > 0) {
-      const ext = fileName.includes('.') ? '.' + fileName.split('.').pop() : '';
+      const ext = fileFilterExtension(fileName);
       if (ext && excludedExts.includes(ext)) matchesExt = false;
     }
     // Files hidden by path follow the same rule as a hidden extension: an active
@@ -5171,6 +5215,10 @@ function applyFileNameFilter() {
       listItem.style.display = matchesName ? '' : 'none';
     }
   });
+
+  // The left panel follows the same filter: a file hidden in the diff gets no
+  // row there either.
+  applySidebarRowFilter();
 }
 
 // Store current diff content for re-rendering
@@ -5519,7 +5567,7 @@ function collapseFilteredFiles(excludedExts) {
     const fileNameEl = wrapper.querySelector('.d2h-file-name');
     if (!fileNameEl) continue;
     const fileName = fileNameEl.textContent.trim();
-    const ext = fileName.includes('.') ? '.' + fileName.split('.').pop() : '';
+    const ext = fileFilterExtension(fileName);
     const shouldBeCollapsed = excludedExts.includes(ext) || noHunkFiles.has(fileName) || isFileHiddenByPath(fileName);
 
     // Expanded files: ensure they're expanded and don't have a stale toggle.
@@ -7423,10 +7471,14 @@ btnRulesSave.addEventListener('click', async () => {
   await cleanupAndLoadNext();
 });
 
-btnRulesCancel.addEventListener('click', async () => {
-  rulesOverlay.style.display = 'none';
-  await cleanupAndLoadNext();
-});
+// Cancel and Escape both land here: the proposals were never saved, so nothing
+// is applied and the next PR loads.
+function closeRulesDialog() {
+  if (rulesOverlay) rulesOverlay.style.display = 'none';
+  return cleanupAndLoadNext();
+}
+
+btnRulesCancel.addEventListener('click', closeRulesDialog);
 
 async function cleanupAndLoadNext() {
   const prNum = currentPrNumber;
@@ -8628,6 +8680,16 @@ function openPrCommentDialog() {
   // reviewer keeps the passage they just commented on in front of them.
   closeCommentsPanel();
   if (prCommentReturnTo !== 'desc') closePrDescDropdown();
+  // Every open starts centred, even when a drag left the dialog elsewhere
+  resetPrCommentDialogPosition();
+  // The pane the dialog was opened from is lifted above the backdrop and the
+  // dialog above the pane, so the passage being commented on stays undimmed,
+  // readable and scrollable while the comment is written — and the dialog can be
+  // dragged clear of it (see the title-bar drag below).
+  if (prCommentReturnTo === 'desc' && desc) {
+    desc.classList.add('above-backdrop');
+    prCommentPanel.classList.add('above-desc-pane');
+  }
   if (prCommentBackdrop) prCommentBackdrop.classList.add('open');
   prCommentPanel.classList.add('open');
   if (reviewBody) setTimeout(() => reviewBody.focus(), 0);
@@ -8636,7 +8698,13 @@ function openPrCommentDialog() {
 function closePrCommentDialog() {
   // Leaving without pressing Add Comment drops a quote that was only staged
   unstageDescQuote();
-  if (prCommentPanel) prCommentPanel.classList.remove('open');
+  if (prCommentPanel) {
+    prCommentPanel.classList.remove('open');
+    prCommentPanel.classList.remove('above-desc-pane');
+  }
+  // Back to its own layer: the pane outlived the dialog, it is not part of it
+  const desc = document.getElementById('pr-desc-dropdown');
+  if (desc) desc.classList.remove('above-backdrop');
   if (prCommentBackdrop) prCommentBackdrop.classList.remove('open');
   // Back to the comments dropdown (re-renders, so a just-added PR comment
   // shows up as a pending row right away). The description pane was never
@@ -8644,9 +8712,63 @@ function closePrCommentDialog() {
   if (prCommentReturnTo === 'comments' && btnComments && btnComments.style.display !== 'none') openCommentsPanel();
 }
 
+// Put the dialog back where the CSS centres it (left/top cleared, transform
+// restored), so a dialog dragged somewhere else still opens in the middle.
+function resetPrCommentDialogPosition() {
+  if (!prCommentPanel) return;
+  prCommentPanel.style.transform = '';
+  prCommentPanel.style.left = '';
+  prCommentPanel.style.top = '';
+}
+
+// The title bar is the drag handle: move the dialog off the diff or off the
+// description pane being read. The dialog is centred with a translate(), so the
+// drag first freezes where it actually is as left/top and drops the transform,
+// then follows the pointer from there. It is kept fully inside the window — a
+// dialog dragged off the edge could not be reached again.
+function makePrCommentDialogDraggable() {
+  const header = prCommentPanel.querySelector('.pr-comment-header');
+  if (!header) return;
+
+  header.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    // The ✕ in the header is a button, not part of the handle
+    if (e.target.closest('button')) return;
+    e.preventDefault();
+
+    const rect = prCommentPanel.getBoundingClientRect();
+    const width = prCommentPanel.offsetWidth;
+    const height = prCommentPanel.offsetHeight;
+    const startX = e.clientX;
+    const startY = e.clientY;
+
+    prCommentPanel.style.transform = 'none';
+    prCommentPanel.style.left = `${rect.left}px`;
+    prCommentPanel.style.top = `${rect.top}px`;
+
+    const onMove = (ev) => {
+      const maxLeft = Math.max(0, window.innerWidth - width);
+      const maxTop = Math.max(0, window.innerHeight - height);
+      const left = Math.min(Math.max(0, rect.left + ev.clientX - startX), maxLeft);
+      const top = Math.min(Math.max(0, rect.top + ev.clientY - startY), maxTop);
+      prCommentPanel.style.left = `${left}px`;
+      prCommentPanel.style.top = `${top}px`;
+    };
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  });
+}
+
 if (prCommentPanel) {
   // Enable @mention dropdown in the PR comment box (same as line/file comments)
   if (reviewBody) setupMentionHandling(reviewBody);
+
+  // The dialog can be dragged by its title bar
+  makePrCommentDialogDraggable();
 
   if (prCommentCancel) prCommentCancel.addEventListener('click', closePrCommentDialog);
   if (prCommentClose) prCommentClose.addEventListener('click', closePrCommentDialog);

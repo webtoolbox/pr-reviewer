@@ -6424,6 +6424,193 @@ describe('hidden paths wired into the diff filter', () => {
   });
 });
 
+// ── Propose New Agent Rules dialog: Escape closes it ──
+
+describe('Propose New Agent Rules dialog closes on Escape', () => {
+  let rendererSource;
+
+  beforeAll(() => {
+    rendererSource = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+  });
+
+  test('the global Escape handler closes the rules dialog before anything else', () => {
+    const escIdx = rendererSource.indexOf('// Escape — close comment form (or the find bar if open)');
+    expect(escIdx).toBeGreaterThan(-1);
+    const branch = rendererSource.substring(escIdx, escIdx + 900);
+    expect(branch).toContain("document.getElementById('rules-overlay')");
+    expect(branch).toContain('closeRulesDialog()');
+    // It is a modal over everything: checked before the viewer, find bar and
+    // comment form, and it returns so nothing behind it also reacts
+    expect(branch.indexOf('rules-overlay')).toBeLessThan(branch.indexOf('isFileViewerOpen()'));
+  });
+
+  test('closeRulesDialog hides the overlay and cleans up exactly like Cancel', () => {
+    const fnIdx = rendererSource.indexOf('function closeRulesDialog()');
+    expect(fnIdx).toBeGreaterThan(-1);
+    const fnSrc = rendererSource.substring(fnIdx, fnIdx + 300);
+    expect(fnSrc).toContain("rulesOverlay.style.display = 'none'");
+    expect(fnSrc).toContain('cleanupAndLoadNext()');
+    // Cancel and Escape share one path, so they can never drift apart
+    expect(rendererSource).toContain("btnRulesCancel.addEventListener('click', closeRulesDialog)");
+  });
+});
+
+// ── File sidebar lists only the files on screen ──
+
+describe('file sidebar hides filtered files', () => {
+  let rendererSource;
+
+  beforeAll(() => {
+    rendererSource = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+  });
+
+  test('populateFileSidebar skips filtered-out files and name-filter misses', () => {
+    const fnStart = rendererSource.indexOf('function populateFileSidebar()');
+    const fnEnd = rendererSource.indexOf('function hideFileSidebar()', fnStart);
+    expect(fnStart).toBeGreaterThan(-1);
+    expect(fnEnd).toBeGreaterThan(fnStart);
+    const fnSrc = rendererSource.substring(fnStart, fnEnd);
+    expect(fnSrc).toContain('isFileFilteredOut(fileName)');
+    expect(fnSrc).toContain('currentNameFilter');
+    // The old "list every file regardless of the filter" rule is gone
+    expect(fnSrc).not.toContain('Do NOT skip filtered-out extensions');
+  });
+
+  test('isFileFilteredOut combines the extension filter and hidden paths', () => {
+    const fnIdx = rendererSource.indexOf('function isFileFilteredOut(');
+    expect(fnIdx).toBeGreaterThan(-1);
+    const fnSrc = rendererSource.substring(fnIdx, fnIdx + 300);
+    expect(fnSrc).toContain('isFileHiddenByPath(fileName)');
+    expect(fnSrc).toContain('hiddenExtensions.includes(fileFilterExtension(fileName))');
+  });
+
+  test('applySidebarRowFilter honors the search box AND the toolbar name filter', () => {
+    const fnIdx = rendererSource.indexOf('function applySidebarRowFilter()');
+    expect(fnIdx).toBeGreaterThan(-1);
+    const fnSrc = rendererSource.substring(fnIdx, fnIdx + 1400);
+    expect(fnSrc).toContain("getElementById('file-sidebar-filter')");
+    expect(fnSrc).toContain('currentNameFilter');
+    // It hides and re-shows rows in place — never a diff re-render
+    expect(fnSrc).not.toContain('populateFileSidebar');
+  });
+
+  test('the toolbar name filter prunes the sidebar', () => {
+    const fnIdx = rendererSource.indexOf('function applyFileNameFilter()');
+    const fnEnd = rendererSource.indexOf('\n// Store current diff content for re-rendering', fnIdx);
+    const fnSrc = rendererSource.substring(fnIdx, fnEnd);
+    expect(fnSrc).toContain('applySidebarRowFilter()');
+  });
+
+  test('a re-render re-applies both filters instead of dropping them', () => {
+    const fnStart = rendererSource.indexOf('function populateFileSidebar()');
+    const fnEnd = rendererSource.indexOf('function applySidebarRowFilter()', fnStart);
+    const fnSrc = rendererSource.substring(fnStart, fnEnd);
+    // Bound once, then re-applied to the freshly built rows
+    expect(fnSrc).toContain("filterInput.addEventListener('input', applySidebarRowFilter)");
+    expect(fnSrc).toContain('applySidebarRowFilter();');
+  });
+
+  test('one notion of extension for the filter, the collapse and the sidebar', () => {
+    expect(rendererSource).toContain('function fileFilterExtension(fileName)');
+    // The inline copies of the expression drifted; the helper is the only one left
+    expect(rendererSource).not.toContain("fileName.includes('.') ? '.' + fileName.split('.').pop()");
+    const collapseIdx = rendererSource.indexOf('function collapseFilteredFiles(');
+    const collapseSrc = rendererSource.substring(collapseIdx, rendererSource.indexOf('\nfunction addFileCollapseToggles()', collapseIdx));
+    expect(collapseSrc).toContain('fileFilterExtension(fileName)');
+  });
+});
+
+// ── Add PR Comment dialog: the description pane stays visible ──
+
+describe('Add PR Comment dialog keeps the description pane visible', () => {
+  let rendererSource, htmlSource;
+
+  beforeAll(() => {
+    rendererSource = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+    htmlSource = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  });
+
+  test('opening the dialog from the pane lifts the pane above the backdrop', () => {
+    const fnIdx = rendererSource.indexOf('function openPrCommentDialog()');
+    expect(fnIdx).toBeGreaterThan(-1);
+    const fnSrc = rendererSource.substring(fnIdx, rendererSource.indexOf('function closePrCommentDialog()', fnIdx));
+    expect(fnSrc).toContain("prCommentReturnTo === 'desc'");
+    expect(fnSrc).toContain("desc.classList.add('above-backdrop')");
+    expect(fnSrc).toContain("prCommentPanel.classList.add('above-desc-pane')");
+  });
+
+  test('closing the dialog puts both back on their own layer', () => {
+    const fnIdx = rendererSource.indexOf('function closePrCommentDialog()');
+    expect(fnIdx).toBeGreaterThan(-1);
+    const fnSrc = rendererSource.substring(fnIdx, fnIdx + 900);
+    expect(fnSrc).toContain("classList.remove('above-desc-pane')");
+    expect(fnSrc).toContain("classList.remove('above-backdrop')");
+  });
+
+  test('index.html stacks the pane above the backdrop and the dialog above the pane', () => {
+    const zOf = (selector) => {
+      const i = htmlSource.indexOf(selector);
+      expect(i).toBeGreaterThan(-1);
+      const m = htmlSource.substring(i, i + 400).match(/z-index:\s*(\d+)/);
+      return m ? parseInt(m[1], 10) : NaN;
+    };
+    const backdrop = zOf('#pr-comment-backdrop {');
+    const pane = zOf('#pr-desc-dropdown.above-backdrop');
+    const panel = zOf('#pr-comment-panel.above-desc-pane');
+    expect(Number.isNaN(backdrop)).toBe(false);
+    expect(pane).toBeGreaterThan(backdrop);
+    expect(panel).toBeGreaterThan(pane);
+  });
+});
+
+// ── Add PR Comment dialog: drag by the title bar ──
+
+describe('Add PR Comment dialog is dragged by its title bar', () => {
+  let rendererSource, htmlSource;
+
+  beforeAll(() => {
+    rendererSource = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+    htmlSource = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  });
+
+  test('the drag is wired up on the title bar when the dialog exists', () => {
+    expect(rendererSource).toContain('makePrCommentDialogDraggable();');
+    const fnIdx = rendererSource.indexOf('function makePrCommentDialogDraggable()');
+    expect(fnIdx).toBeGreaterThan(-1);
+    const fnSrc = rendererSource.substring(fnIdx, fnIdx + 2000);
+    expect(fnSrc).toContain("querySelector('.pr-comment-header')");
+    // The ✕ sits in the header: pressing it must not start a drag
+    expect(fnSrc).toContain("e.target.closest('button')");
+    // The centred transform is dropped before the drag moves it
+    expect(fnSrc).toContain("prCommentPanel.style.transform = 'none'");
+    // Never dragged out of reach
+    expect(fnSrc).toContain('Math.max(0, window.innerWidth - width)');
+    expect(fnSrc).toContain('Math.max(0, window.innerHeight - height)');
+    expect(fnSrc).toContain('mousemove');
+    expect(fnSrc).toContain('mouseup');
+  });
+
+  test('a dragged dialog opens centred again', () => {
+    const openIdx = rendererSource.indexOf('function openPrCommentDialog()');
+    const openSrc = rendererSource.substring(openIdx, rendererSource.indexOf('function closePrCommentDialog()', openIdx));
+    expect(openSrc).toContain('resetPrCommentDialogPosition()');
+    const resetIdx = rendererSource.indexOf('function resetPrCommentDialogPosition()');
+    expect(resetIdx).toBeGreaterThan(-1);
+    const resetSrc = rendererSource.substring(resetIdx, resetIdx + 300);
+    expect(resetSrc).toContain("style.transform = ''");
+    expect(resetSrc).toContain("style.left = ''");
+    expect(resetSrc).toContain("style.top = ''");
+  });
+
+  test('the title bar looks draggable and does not select text', () => {
+    const i = htmlSource.indexOf('#pr-comment-panel .pr-comment-header {');
+    expect(i).toBeGreaterThan(-1);
+    const rule = htmlSource.substring(i, htmlSource.indexOf('}', i));
+    expect(rule).toContain('cursor: move');
+    expect(rule).toContain('user-select: none');
+  });
+});
+
 // ── Copy PR number icon ──
 
 describe('PR number copy icon', () => {

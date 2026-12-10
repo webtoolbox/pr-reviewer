@@ -813,6 +813,11 @@ async function runTests() {
       // Set filter value and trigger
       input.value = 'index';
       input.dispatchEvent(new Event('input', {bubbles:true}));
+      // Leave the filter off again: the app honors it in the file sidebar too, so a
+      // stale value here would keep every later test's sidebar empty.
+      input.value = '';
+      currentNameFilter = '';
+      applyFileNameFilter();
       // Wait for debounce would be async, so just check the function exists
       return JSON.stringify({totalBefore, hasInput: true});
     })()
@@ -2373,21 +2378,219 @@ async function runTests() {
   `);
   assert('sortDiffByExtension puts filtered-out extensions last', sortExcludedLast === 'ok', `result: ${sortExcludedLast}`);
 
-  // TEST: Sidebar lists all files regardless of extension filter (PR 6460 fix)
-  const sidebarListsAll = await mainWindow.webContents.executeJavaScript(`
+  // TEST: The left panel hides files the filters took out of the diff
+  const sidebarHidesFiltered = await mainWindow.webContents.executeJavaScript(`
     (() => {
       if (typeof populateFileSidebar !== 'function') return 'no-fn';
-      // Simulate an active extension filter that would exclude some files
-      hiddenExtensions = ['.pl'];
+      const rows = () => [...document.querySelectorAll('#file-sidebar-list .sidebar-file-row')].map(r => r.title);
+      const all = rows();
+      if (!all.includes('lib/helpers.pm')) {
+        const list = document.getElementById('file-sidebar-list');
+        const sidebar = document.getElementById('file-sidebar');
+        let diag = '';
+        try {
+          diag = '|nameFilter=' + JSON.stringify(currentNameFilter) +
+            '|exts=' + JSON.stringify(hiddenExtensions) +
+            '|paths=' + JSON.stringify(hiddenPathPatterns);
+        } catch (e) { diag = '|state-error=' + e.message; }
+        return 'fixture-missing:' + all.join(',') +
+          '|wrappers=' + document.querySelectorAll('.d2h-file-wrapper').length +
+          '|listChildren=' + (list ? list.children.length : 'no-list') +
+          '|display=' + (sidebar ? sidebar.style.display : 'no-sidebar') + diag;
+      }
+      // Uncheck .pm in the funnel
+      hiddenExtensions = ['.pm'];
       populateFileSidebar();
-      const sidebarItems = document.querySelectorAll('#file-sidebar-list .sidebar-file-row').length;
-      const wrapperCount = document.querySelectorAll('.d2h-file-wrapper').length;
+      const filtered = rows();
       // Restore
       hiddenExtensions = [];
-      return (wrapperCount > 0 && sidebarItems === wrapperCount) ? 'ok' : 'mismatch';
+      populateFileSidebar();
+      const restored = rows();
+      if (filtered.includes('lib/helpers.pm')) return 'pm-still-listed:' + filtered.join(',');
+      if (filtered.length !== all.length - 1) return 'wrong-count:' + filtered.length;
+      if (restored.length !== all.length) return 'not-restored:' + restored.length;
+      return 'ok';
     })()
   `);
-  assert('Sidebar lists all files even with extension filter', sidebarListsAll === 'ok', `result: ${sidebarListsAll}`);
+  assert('Sidebar hides files with a filtered-out extension', sidebarHidesFiltered === 'ok', `result: ${sidebarHidesFiltered}`);
+
+  // TEST: The left panel follows the toolbar's "Filter files by name..." box
+  const sidebarFollowsNameFilter = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      if (typeof applyFileNameFilter !== 'function') return 'no-fn';
+      const visible = () => [...document.querySelectorAll('#file-sidebar-list .sidebar-file-row')]
+        .filter(r => r.style.display !== 'none').map(r => r.title);
+      currentNameFilter = 'utils';
+      applyFileNameFilter();
+      const shown = visible();
+      currentNameFilter = '';
+      applyFileNameFilter();
+      const back = visible();
+      if (shown.length !== 1 || shown[0] !== 'src/utils.js') return 'bad-shown:' + JSON.stringify(shown);
+      if (back.length !== 3) return 'bad-restored:' + JSON.stringify(back);
+      return 'ok';
+    })()
+  `);
+  assert('Sidebar follows the toolbar name filter', sidebarFollowsNameFilter === 'ok', `result: ${sidebarFollowsNameFilter}`);
+
+  // TEST: The sidebar's own search box survives a re-render (rows are rebuilt by
+  // an extension toggle, which used to drop the query and list every file again)
+  const sidebarSearchSurvivesRepopulate = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      const input = document.getElementById('file-sidebar-filter');
+      if (!input) return 'no-input';
+      input.value = 'helpers';
+      applySidebarRowFilter();
+      const before = [...document.querySelectorAll('#file-sidebar-list .sidebar-file-row')]
+        .filter(r => r.style.display !== 'none').map(r => r.title);
+      populateFileSidebar();
+      const after = [...document.querySelectorAll('#file-sidebar-list .sidebar-file-row')]
+        .filter(r => r.style.display !== 'none').map(r => r.title);
+      input.value = '';
+      applySidebarRowFilter();
+      if (before.length !== 1 || before[0] !== 'lib/helpers.pm') return 'bad-before:' + JSON.stringify(before);
+      if (after.length !== 1) return 'bad-after:' + JSON.stringify(after);
+      return 'ok';
+    })()
+  `);
+  assert('Sidebar search survives a re-render', sidebarSearchSurvivesRepopulate === 'ok', `result: ${sidebarSearchSurvivesRepopulate}`);
+
+  // TEST: Escape closes the Propose New Agent Rules dialog (like Cancel)
+  const rulesEscapeCloses = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      const overlay = document.getElementById('rules-overlay');
+      if (!overlay) return 'no-overlay';
+      overlay.style.display = 'flex';
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const closed = overlay.style.display === 'none';
+      overlay.style.display = 'none';
+      return closed ? 'ok' : 'still-open:' + overlay.style.display;
+    })()
+  `);
+  assert('Escape closes the Propose New Agent Rules dialog', rulesEscapeCloses === 'ok', `result: ${rulesEscapeCloses}`);
+
+  // TEST: Escape elsewhere leaves the (closed) rules dialog alone
+  const rulesEscapeIdle = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      const overlay = document.getElementById('rules-overlay');
+      if (!overlay) return 'no-overlay';
+      overlay.style.display = 'none';
+      let threw = false;
+      try { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }
+      catch (e) { threw = true; }
+      return (threw === false && overlay.style.display === 'none') ? 'ok' : 'bad';
+    })()
+  `);
+  assert('Escape with the rules dialog closed is a no-op', rulesEscapeIdle === 'ok', `result: ${rulesEscapeIdle}`);
+
+  // TEST: The description pane stays open, above the backdrop, while the Add PR
+  // Comment dialog is up — so the passage being commented on stays readable
+  const descPaneStaysVisible = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      if (typeof openPrDescDropdown !== 'function') return 'no-fn';
+      currentPrNumber = 4242;
+      currentPrBody = 'This PR adds a cache key helper.\\n\\nPlease review the naming.';
+      openPrDescDropdown();
+      const dd = document.getElementById('pr-desc-dropdown');
+      const backdrop = document.getElementById('pr-comment-backdrop');
+      openPrCommentDialog();
+      const panel = document.getElementById('pr-comment-panel');
+      const ddZ = parseInt(getComputedStyle(dd).zIndex, 10);
+      const panelZ = parseInt(getComputedStyle(panel).zIndex, 10);
+      const backdropZ = parseInt(getComputedStyle(backdrop).zIndex, 10);
+      const r = dd.getBoundingClientRect();
+      // Leftover toasts from earlier tests float above everything (they are
+      // transient in the app) — clear them so the probe reads the pane
+      const toastContainer = document.getElementById('toast-container');
+      if (toastContainer) toastContainer.innerHTML = '';
+      const probeX = Math.round(r.left + 20);
+      const probeY = Math.round(r.top + 12);
+      const hit = document.elementFromPoint(probeX, probeY);
+      const result = {
+        paneOpen: dd.classList.contains('open'),
+        dialogOpen: panel.classList.contains('open'),
+        aboveBackdrop: ddZ > backdropZ,
+        dialogAbovePane: panelZ > ddZ,
+        paneHitTestable: !!(hit && hit.closest('#pr-desc-dropdown')),
+        paneVisible: getComputedStyle(dd).display !== 'none' && getComputedStyle(dd).visibility !== 'hidden',
+        // Diagnostic: what the point actually hit, and where everything sits
+        hit: hit ? (hit.id || hit.className || hit.tagName) : 'null',
+        probe: { x: probeX, y: probeY },
+        ddRect: { l: Math.round(r.left), t: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
+        panelRect: { l: Math.round(panel.getBoundingClientRect().left), t: Math.round(panel.getBoundingClientRect().top) },
+        innerW: window.innerWidth, innerH: window.innerHeight
+      };
+      closePrCommentDialog();
+      result.cleanedUp = !dd.classList.contains('above-backdrop') && !panel.classList.contains('above-desc-pane');
+      result.paneStillOpenAfter = dd.classList.contains('open');
+      closePrDescDropdown();
+      return JSON.stringify(result);
+    })()
+  `);
+  let descPaneResult = {};
+  try { descPaneResult = JSON.parse(descPaneStaysVisible); } catch (e) { /* reported below */ }
+  assert('Description pane stays open while the Add PR Comment dialog is up',
+    descPaneResult.paneOpen === true && descPaneResult.dialogOpen === true && descPaneResult.paneVisible === true,
+    descPaneStaysVisible);
+  assert('Description pane paints above the backdrop and is clickable',
+    descPaneResult.aboveBackdrop === true && descPaneResult.dialogAbovePane === true && descPaneResult.paneHitTestable === true,
+    descPaneStaysVisible);
+  assert('Closing the dialog puts the description pane back on its own layer',
+    descPaneResult.cleanedUp === true && descPaneResult.paneStillOpenAfter === true,
+    descPaneStaysVisible);
+
+  // TEST: The Add PR Comment dialog is dragged by its title bar
+  const dialogDrag = await mainWindow.webContents.executeJavaScript(`
+    (() => {
+      if (typeof makePrCommentDialogDraggable !== 'function') return 'no-fn';
+      openPrCommentDialog();
+      const panel = document.getElementById('pr-comment-panel');
+      const header = panel.querySelector('.pr-comment-header');
+      const before = panel.getBoundingClientRect();
+      header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: before.left + 60, clientY: before.top + 10 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: before.left + 60 - 120, clientY: before.top + 10 + 40 }));
+      const moved = panel.getBoundingClientRect();
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      const dx = Math.round(moved.left - before.left);
+      const dy = Math.round(moved.top - before.top);
+      // Dragged far past the top-left corner it stays inside the window
+      header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: moved.left + 60, clientY: moved.top + 10 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: -5000, clientY: -5000 }));
+      const clamped = panel.getBoundingClientRect();
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      // The ✕ is a button, not a handle: pressing it must not start a drag
+      const closeBtn = document.getElementById('pr-comment-close');
+      const btnRect = closeBtn.getBoundingClientRect();
+      closeBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: btnRect.left + 2, clientY: btnRect.top + 2 }));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: btnRect.left + 200, clientY: btnRect.top + 200 }));
+      const afterCloseBtn = panel.getBoundingClientRect();
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      const closeBtnMoved = Math.round(afterCloseBtn.left - clamped.left);
+      // Reopening centres the dialog again
+      closePrCommentDialog();
+      openPrCommentDialog();
+      const reopened = panel.getBoundingClientRect();
+      const centredLeft = Math.round((window.innerWidth - reopened.width) / 2);
+      const result = {
+        dx, dy,
+        clampLeft: Math.round(clamped.left), clampTop: Math.round(clamped.top),
+        closeBtnMoved,
+        recentred: Math.abs(Math.round(reopened.left) - centredLeft) <= 1,
+        styleReset: panel.style.left === '' && panel.style.top === '' && panel.style.transform === ''
+      };
+      closePrCommentDialog();
+      return JSON.stringify(result);
+    })()
+  `);
+  let dragResult = {};
+  try { dragResult = JSON.parse(dialogDrag); } catch (e) { /* reported below */ }
+  assert('Title bar drag moves the Add PR Comment dialog',
+    dragResult.dx === -120 && dragResult.dy === 40, dialogDrag);
+  assert('Drag is clamped inside the window',
+    dragResult.clampLeft === 0 && dragResult.clampTop === 0, dialogDrag);
+  assert('The ✕ does not start a drag', dragResult.closeBtnMoved === 0, dialogDrag);
+  assert('A dragged dialog opens centred again next time',
+    dragResult.recentred === true && dragResult.styleReset === true, dialogDrag);
 
   // TEST: AI chat clears on PR load (loadPrByNumber calls clearAiChat)
   const aiChatClearsOnLoad = await mainWindow.webContents.executeJavaScript(`
