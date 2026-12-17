@@ -4135,6 +4135,43 @@ async function runTests() {
   assert('The next PR re-opens the pane with its own description',
     descNoRepeat.newPrOpened && descNoRepeat.showsThirdBody, JSON.stringify(descNoRepeat));
 
+  // Right-clicking an image in the description hands it to the native image
+  // menu (copy / save / open). Electron has no default context menu, so a
+  // right-click on an image used to do nothing at all. Right-clicks elsewhere
+  // in the description are left alone.
+  global.__imageMenuCalls = [];
+  const imgMenu = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      closePrDescDropdown();
+      prDescShownFor = null;
+      currentPrNumber = 6101;
+      currentPrBody = '![shot](file:///tmp/pr-reviewer-missing-desc-image.png)\\n\\nText paragraph';
+      autoShowPrDescForNewPr(6101);
+      const dd = document.getElementById('pr-desc-dropdown');
+      const img = dd ? dd.querySelector('img') : null;
+      const textPara = dd ? Array.from(dd.querySelectorAll('p')).pop() : null;
+      if (!img) return { error: 'no image element rendered' };
+      const imgCaught = !img.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await sleep(100);
+      const textCaught = !(textPara || dd).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await sleep(100);
+      closePrDescDropdown();
+      return { imgCaught, textCaught, src: img.currentSrc || img.src };
+    })()
+  `);
+  assert('Right-clicking a description image opens the image menu',
+    !imgMenu.error && imgMenu.imgCaught === true && global.__imageMenuCalls.length === 1,
+    JSON.stringify({ imgMenu, calls: global.__imageMenuCalls }));
+  assert('The image menu receives the image source and alt text',
+    global.__imageMenuCalls[0] &&
+      /pr-reviewer-missing-desc-image\.png$/.test(global.__imageMenuCalls[0].src || '') &&
+      global.__imageMenuCalls[0].alt === 'shot',
+    JSON.stringify(global.__imageMenuCalls));
+  assert('Right-clicking description text does not open the image menu',
+    imgMenu.textCaught === false && global.__imageMenuCalls.length === 1,
+    JSON.stringify({ imgMenu, calls: global.__imageMenuCalls }));
+
   // A description holding a big image opens wide from the START, even though
   // the image reports its size only after the pane is already on screen. PR
   // attachments are downloaded just before the pane auto-opens, so the natural
@@ -5798,6 +5835,10 @@ async function runTests() {
 
 ipcMain.handle('open-file', async () => null);
 ipcMain.handle('copy-text', async (event, text) => { return true; });
+ipcMain.handle('show-image-context-menu', async (event, data) => {
+  (global.__imageMenuCalls = global.__imageMenuCalls || []).push(data);
+  return true;
+});
 // Full-file viewer: serve language-appropriate content with a FINDME marker
 // twice so the dialog's Cmd+F can be exercised.
 ipcMain.handle('read-file-content', async (event, { filePath, ref } = {}) => {

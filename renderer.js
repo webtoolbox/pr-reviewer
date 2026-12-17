@@ -6771,6 +6771,17 @@ function openPrDescDropdown() {
     // is fixed to the viewport — a stale position would leave it floating over
     // unrelated text. Bound once here: the element outlives its content.
     dropdown.addEventListener('scroll', hideDescQuoteButton);
+    // Right-click on an image: hand it to the native menu so the reviewer can
+    // copy, save or open it. Electron has no default context menu, so without
+    // this a right-click did nothing.
+    dropdown.addEventListener('contextmenu', (e) => {
+      const img = e.target && e.target.tagName === 'IMG' ? e.target : null;
+      if (!img) return;
+      e.preventDefault();
+      const src = img.currentSrc || img.src;
+      if (!src) return;
+      window.electronAPI.showImageContextMenu({ src, alt: img.alt || '' });
+    });
   }
   // The content is about to be replaced, so any selection it held and the
   // button that went with it are gone

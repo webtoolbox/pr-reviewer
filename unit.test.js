@@ -8055,3 +8055,59 @@ describe('Description pane sizes itself for large images', () => {
     expect(closeBody).toContain("dropdown.style.overflow = '';");
   });
 });
+
+// ── Description images: right-click menu ──
+// Electron ships no default context menu, so right-clicking an image in the PR
+// description did nothing. The pane forwards right-clicks on images to a native
+// menu (copy / save / open); everything else is left alone.
+
+describe('Description image right-click menu', () => {
+  const rendererSource = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+  const mainSource = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  const preloadSource = fs.readFileSync(path.join(__dirname, 'preload.js'), 'utf8');
+  const openBody = extractFunctionBody(rendererSource, 'openPrDescDropdown');
+
+  test('the description pane listens for right-clicks and only forwards images', () => {
+    expect(openBody).toContain("dropdown.addEventListener('contextmenu'");
+    expect(openBody).toContain("e.target.tagName === 'IMG'");
+    expect(openBody).toContain('window.electronAPI.showImageContextMenu(');
+    // Only an image click is claimed; text right-clicks keep default handling
+    const imgGuard = openBody.indexOf("e.target.tagName === 'IMG'");
+    const prevent = openBody.indexOf('e.preventDefault()');
+    expect(imgGuard).toBeGreaterThan(-1);
+    expect(prevent).toBeGreaterThan(imgGuard);
+  });
+
+  test('the preload bridge exposes the image menu to the renderer', () => {
+    expect(preloadSource).toContain("showImageContextMenu: (data) => ipcRenderer.invoke('show-image-context-menu', data)");
+  });
+
+  test('the native menu offers the standard image actions', () => {
+    expect(mainSource).toContain("ipcMain.handle('show-image-context-menu'");
+    expect(mainSource).toContain("label: 'Copy Image'");
+    expect(mainSource).toContain("label: 'Copy Image Address'");
+    expect(mainSource).toContain("label: 'Save Image As…'");
+    expect(mainSource).toContain("'Open Image in Browser'");
+    expect(mainSource).toContain('clipboard.writeImage(');
+    expect(mainSource).toContain('Menu.buildFromTemplate(template).popup');
+  });
+
+  test('the menu reads local, remote and data-URL images', () => {
+    expect(mainSource).toContain("if (src.startsWith('data:'))");
+    expect(mainSource).toContain("if (src.startsWith('file://'))");
+    expect(mainSource).toContain('net.fetch(src)');
+    expect(mainSource).toContain('fileURLToPath(src)');
+  });
+
+  test('the save dialog suggests a file name with an extension', () => {
+    const imageDefaultFileName = new Function('path', 'fileURLToPath',
+      'return (' + extractFunctionBody(mainSource, 'imageDefaultFileName') + ')'
+    )(path, require('url').fileURLToPath);
+
+    expect(imageDefaultFileName('file:///tmp/pr-img-123.png')).toBe('pr-img-123.png');
+    expect(imageDefaultFileName('file:///tmp/download%20shot')).toBe('download shot.png');
+    expect(imageDefaultFileName('https://github.com/user-attachments/assets/abc-123.png')).toBe('abc-123.png');
+    expect(imageDefaultFileName('https://example.com/image?id=7&size=large')).toBe('image.png');
+    expect(imageDefaultFileName('data:image/png;base64,AAAA')).toBe('image.png');
+  });
+});

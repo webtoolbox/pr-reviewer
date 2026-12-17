@@ -1,7 +1,8 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, clipboard, nativeImage, net } = require('electron');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
+const { fileURLToPath } = require('url');
 const { execFile, exec, execSync } = require('child_process');
 const { rebuildNetDiff } = require('./rebuild-net-diff');
 const { isAppOwnedRepoPath } = require('./repo-guard');
@@ -1977,6 +1978,93 @@ ipcMain.handle('copy-text', (event, text) => {
     log('ERROR', '[copy-text] Failed to write clipboard:', err.message);
     return false;
   }
+});
+
+// ── Image context menu ────────────────────────────────────────────────────────
+// Electron has no built-in context menu, so right-clicking an image in the PR
+// description did nothing at all. These give the browser's standard image
+// actions: copy the image, copy its address, save it to disk, open it outside
+// the app.
+
+async function readImageBytes(src) {
+  if (typeof src !== 'string' || !src) throw new Error('No image source');
+  if (src.startsWith('data:')) {
+    const match = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(src);
+    if (!match) throw new Error('Unsupported data URL');
+    return match[2] ? Buffer.from(match[3], 'base64') : Buffer.from(decodeURIComponent(match[3]), 'binary');
+  }
+  if (src.startsWith('file://')) {
+    return fs.promises.readFile(fileURLToPath(src));
+  }
+  if (/^https?:\/\//i.test(src)) {
+    const response = await net.fetch(src);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+  }
+  throw new Error('Unsupported image source');
+}
+
+function imageDefaultFileName(src) {
+  let base = '';
+  try {
+    if (src.startsWith('file://')) base = path.basename(fileURLToPath(src));
+    else if (/^https?:/i.test(src)) base = path.basename(new URL(src).pathname);
+  } catch { base = ''; }
+  try { base = decodeURIComponent(base); } catch { /* keep raw name */ }
+  if (!base) base = 'image.png';
+  if (!path.extname(base)) base += '.png';
+  return base;
+}
+
+ipcMain.handle('show-image-context-menu', async (event, { src } = {}) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || !src) return false;
+
+  const isDataUrl = src.startsWith('data:');
+  const isRemote = /^https?:\/\//i.test(src);
+
+  const copyImage = async () => {
+    try {
+      const bytes = await readImageBytes(src);
+      const image = nativeImage.createFromBuffer(bytes);
+      if (image.isEmpty()) throw new Error('Could not decode the image');
+      clipboard.writeImage(image);
+    } catch (err) {
+      log('ERROR', '[image-menu] Copy image failed:', err.message);
+      dialog.showErrorBox('Copy Image', `Could not copy the image: ${err.message}`);
+    }
+  };
+
+  const saveImage = async () => {
+    try {
+      const bytes = await readImageBytes(src);
+      const result = await dialog.showSaveDialog(win, {
+        title: 'Save Image',
+        defaultPath: path.join(app.getPath('downloads'), imageDefaultFileName(src))
+      });
+      if (result.canceled || !result.filePath) return;
+      await fs.promises.writeFile(result.filePath, bytes);
+    } catch (err) {
+      log('ERROR', '[image-menu] Save image failed:', err.message);
+      dialog.showErrorBox('Save Image', `Could not save the image: ${err.message}`);
+    }
+  };
+
+  const openImage = () => {
+    if (isRemote) shell.openExternal(src);
+    else if (src.startsWith('file://')) shell.openPath(fileURLToPath(src));
+  };
+
+  const template = [
+    { label: 'Copy Image', click: () => { copyImage(); } },
+    isDataUrl ? null : { label: 'Copy Image Address', click: () => clipboard.writeText(src) },
+    { type: 'separator' },
+    { label: 'Save Image As…', click: () => { saveImage(); } },
+    isDataUrl ? null : { label: isRemote ? 'Open Image in Browser' : 'Open Image', click: openImage }
+  ].filter(Boolean);
+
+  Menu.buildFromTemplate(template).popup({ window: win });
+  return true;
 });
 
 ipcMain.handle('open-file', async (event) => {
