@@ -6894,8 +6894,7 @@ describe('One pane at a time', () => {
       // opened it (a quoted passage keeps it open), so the call sits past the
       // default window and the check needs the wider one
       ['function openPrCommentDialog()', 800],
-      ['function openCompareSlideshow(index)', 400],
-      ['async function runRulesAnalysis(reviewFeedback)', 1600]
+      ['function openCompareSlideshow(index)', 400]
     ];
     const missing = [];
     for (const [signature, window] of openers) {
@@ -6909,6 +6908,22 @@ describe('One pane at a time', () => {
     expect(missing).toEqual([]);
     // The AI chat panel opens from an inline handler, not a function
     expect(rendererSource).toContain("if (!isOpen) {\n      closePrDescDropdown();");
+  });
+
+  test('the rules proposal dialog opens above an open description without closing it', () => {
+    // It is an overlay (z-index 2000), not a pane: the description stays on
+    // screen underneath so the reviewer keeps reading it, and working in the
+    // dialog must not count as clicking outside the pane.
+    const start = rendererSource.indexOf('async function runRulesAnalysis(reviewFeedback)');
+    expect(start).toBeGreaterThan(-1);
+    const body = rendererSource.substring(start, start + 1600);
+    expect(body).not.toContain('closePrDescDropdown();');
+    expect(body).toContain("rulesOverlay.style.display = 'flex';");
+    const overlayCss = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+    const rulesZ = /\.rules-overlay\s*\{[^}]*z-index:\s*(\d+)/.exec(overlayCss);
+    const descZ = /#pr-desc-dropdown\s*\{[^}]*z-index:\s*(\d+)/.exec(overlayCss);
+    expect(rulesZ && descZ).toBeTruthy();
+    expect(Number(rulesZ[1])).toBeGreaterThan(Number(descZ[1]));
   });
 
   test('opening the description closes the toolbar panes back', () => {
