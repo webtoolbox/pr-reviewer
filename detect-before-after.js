@@ -22,8 +22,17 @@ function detectBeforeAfterPairs(prBody) {
 
   const pairs = [];
   const lines = prBody.split('\n');
-  // Match both markdown ![alt](url) and HTML <img src="url"> tags (http, https, or file://)
-  const imageUrlRegex = /!\[.*?\]\(((?:https?|file):\/\/[^\s)]+)\)|src="((?:https?|file):\/\/[^"]+)"/g;
+  // Match markdown ![alt](url), HTML <img src="url"> tags, and bare URLs
+  // (http, https, or file://). Bare URLs are only kept when they look like
+  // image links — PR descriptions often paste the screenshot URL on its own
+  // line, without ![]() around it.
+  const imageUrlRegex = /!\[.*?\]\(((?:https?|file):\/\/[^\s)]+)\)|src="((?:https?|file):\/\/[^"]+)"|((?:https?|file):\/\/[^\s)"'<>`]+)/g;
+  const imageExtRegex = /\.(?:png|jpe?g|gif|webp|bmp|avif|svg)(?:[?#].*)?$/i;
+  const imageHostRegex = /^(?:https?):\/\/(?:github\.com\/user-attachments\/|user-images\.githubusercontent\.com\/|private-user-images\.githubusercontent\.com\/)/i;
+
+  function isBareImageUrl(url) {
+    return imageExtRegex.test(url) || imageHostRegex.test(url);
+  }
 
   // Collect all images from a range of lines
   function collectImages(fromLine, toLine) {
@@ -33,7 +42,13 @@ function detectBeforeAfterPairs(prBody) {
       let m;
       imageUrlRegex.lastIndex = 0;
       while ((m = imageUrlRegex.exec(line)) !== null) {
-        urls.push(m[1] || m[2]);
+        if (m[1] || m[2]) {
+          urls.push(m[1] || m[2]);
+          continue;
+        }
+        // Bare URL: drop trailing sentence punctuation, keep only image links
+        const bare = (m[3] || '').replace(/[.,;:!?]+$/, '');
+        if (isBareImageUrl(bare) && urls.indexOf(bare) === -1) urls.push(bare);
       }
     }
     return urls;

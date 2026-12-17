@@ -1460,6 +1460,51 @@ Some text between
 ![after](https://github.com/user-attachments/assets/ffff3333-4444-5555-6666-aaaa77777777)`;
     expect(detectBeforeAfterPairs(body).length).toBe(1);
   });
+
+  test('detects bare image URLs pasted without markdown image syntax (PR 8391 shape)', () => {
+    const body = `## Screenshots (before / after)
+
+**Before** — master's page: neither row carries a label.
+
+https://wt-screenshots.s3.amazonaws.com/moderator-logs-api-indicator/activity_before_master.png
+
+**After** — the branch's page: the API-performed deletion reads "· via API".
+
+https://wt-screenshots.s3.amazonaws.com/moderator-logs-api-indicator/activity_after_branch.png`;
+    const pairs = detectBeforeAfterPairs(body);
+    expect(pairs.length).toBe(1);
+    expect(pairs[0].before).toEqual(['https://wt-screenshots.s3.amazonaws.com/moderator-logs-api-indicator/activity_before_master.png']);
+    expect(pairs[0].after).toEqual(['https://wt-screenshots.s3.amazonaws.com/moderator-logs-api-indicator/activity_after_branch.png']);
+  });
+
+  test('bare URL keeps query string and drops trailing sentence punctuation', () => {
+    const body = `## Before
+See https://example.com/before.png?token=abc.
+## After
+https://example.com/after.png`;
+    const pairs = detectBeforeAfterPairs(body);
+    expect(pairs.length).toBe(1);
+    expect(pairs[0].before).toEqual(['https://example.com/before.png?token=abc']);
+    expect(pairs[0].after).toEqual(['https://example.com/after.png']);
+  });
+
+  test('bare non-image URLs are not treated as screenshots', () => {
+    const body = `## Before
+https://trello.com/c/abcdef12
+## After
+https://example.com/page`;
+    expect(detectBeforeAfterPairs(body)).toEqual([]);
+  });
+
+  test('bare github user-attachments URL (no file extension) is detected', () => {
+    const body = `## Before
+https://github.com/user-attachments/assets/aaaa1111-bbbb-cccc-dddd-eeee22222222
+## After
+https://github.com/user-attachments/assets/ffff3333-4444-5555-6666-aaaa77777777`;
+    const pairs = detectBeforeAfterPairs(body);
+    expect(pairs.length).toBe(1);
+    expect(pairs[0].before).toEqual(['https://github.com/user-attachments/assets/aaaa1111-bbbb-cccc-dddd-eeee22222222']);
+  });
 });
 
 // ── getPlatformInstructions ──
