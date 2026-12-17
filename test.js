@@ -2389,6 +2389,60 @@ async function runTests() {
     JSON.stringify(rulesRepoRun));
   global.__rulesEnabled = false;
 
+  // TEST: Rules proposal dialog opens ABOVE an already-open PR description
+  // without closing it; clicking inside the dialog leaves the description up,
+  // and Escape closes the dialog with the description still there.
+  global.__rulesEnabled = true;
+  const rulesOverDescRun = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const saved = { pr: currentPrNumber, body: currentPrBody, repo: currentRepoKey, repoPath: currentRepoPath };
+      currentPrNumber = 115;
+      currentPrBody = 'A description the reviewer is still reading.';
+      currentRepoKey = 'webtoolbox/Website-Toolbox';
+      openPrDescDropdown();
+      const dd = document.getElementById('pr-desc-dropdown');
+      const descOpenBefore = dd.classList.contains('open');
+      const shown = await showRulesDialog(
+        [{ file: 'x.js', line: 3, text: 'A comment' }],
+        { repo: currentRepoKey, repoPath: currentRepoPath }
+      );
+      const descOpenAfterShow = dd.classList.contains('open');
+      const overlay = document.getElementById('rules-overlay');
+      const overlayDisplay = overlay.style.display;
+      const overlayZ = parseInt(getComputedStyle(overlay).zIndex, 10);
+      const descZ = parseInt(getComputedStyle(dd).zIndex, 10);
+      // Clicking inside the dialog is not clicking outside the description pane
+      const ruleText = document.getElementById('rule-text-0');
+      if (ruleText) ruleText.click();
+      const descOpenAfterClick = dd.classList.contains('open');
+      // Escape pressed with focus in the dialog's textarea closes the dialog
+      if (ruleText) ruleText.focus();
+      (ruleText || overlay).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const overlayClosed = overlay.style.display === 'none';
+      const descStillOpen = dd.classList.contains('open');
+      closePrDescDropdown();
+      currentPrNumber = saved.pr; currentPrBody = saved.body;
+      currentRepoKey = saved.repo; currentRepoPath = saved.repoPath;
+      return JSON.stringify({
+        shown, descOpenBefore, descOpenAfterShow, overlayDisplay,
+        above: overlayZ > descZ, descOpenAfterClick, overlayClosed, descStillOpen
+      });
+    })()
+  `);
+  let rulesOverDesc = {};
+  try { rulesOverDesc = JSON.parse(rulesOverDescRun); } catch (e) { /* reported below */ }
+  assert('Rules dialog opens without closing the open PR description',
+    rulesOverDesc.shown === true && rulesOverDesc.descOpenBefore === true &&
+      rulesOverDesc.descOpenAfterShow === true && rulesOverDesc.overlayDisplay === 'flex',
+    rulesOverDescRun);
+  assert('Rules dialog paints above the PR description',
+    rulesOverDesc.above === true, rulesOverDescRun);
+  assert('Clicking inside the rules dialog leaves the PR description open',
+    rulesOverDesc.descOpenAfterClick === true, rulesOverDescRun);
+  assert('Escape closes the rules dialog and the PR description stays open',
+    rulesOverDesc.overlayClosed === true && rulesOverDesc.descStillOpen === true, rulesOverDescRun);
+  global.__rulesEnabled = false;
+
   // TEST: the rules analysis is handed the code each comment was made on, and
   // asks for MORE context lines than the on-screen diff carries. The analysis
   // used to get the comment text alone (a sentence plus a file:line), which is

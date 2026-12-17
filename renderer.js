@@ -3208,7 +3208,7 @@ document.addEventListener('keydown', (e) => {
     // The rules proposal dialog is a modal over everything else: Esc closes it
     // first, exactly like its Cancel button (the proposals were never saved).
     const rulesOverlayEl = document.getElementById('rules-overlay');
-    if (rulesOverlayEl && rulesOverlayEl.style.display === 'flex') {
+    if (rulesOverlayEl && rulesOverlayEl.style.display !== 'none' && rulesOverlayEl.style.display !== '') {
       e.preventDefault();
       closeRulesDialog();
       return;
@@ -7279,6 +7279,11 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('click', (e) => {
   const dropdown = document.getElementById('pr-desc-dropdown');
   if (dropdown && dropdown.classList.contains('open')) {
+    // A rules proposal dialog over an open description: working in the dialog
+    // must not count as clicking outside the pane and close it.
+    const rulesOverlayEl = document.getElementById('rules-overlay');
+    if (rulesOverlayEl && rulesOverlayEl.style.display !== 'none' &&
+        (rulesOverlayEl === e.target || rulesOverlayEl.contains(e.target))) return;
     const dialog = document.getElementById('pr-comment-panel');
     const backdrop = document.getElementById('pr-comment-backdrop');
     if (dialog && (dialog.contains(e.target) || (backdrop && e.target === backdrop))) return;
@@ -7486,7 +7491,9 @@ async function runRulesAnalysis(reviewFeedback) {
     currentRuleProposals = result.proposals || [];
     rulesAvailableFiles = result.availableFiles || ['AGENTS.md'];
     
-    closePrDescDropdown();
+    // The PR description stays open under the dialog: the reviewer keeps
+    // reading the description the proposal was written from, and closing the
+    // dialog puts them back on it. The overlay paints above the pane.
     rulesOverlay.style.display = 'flex';
     btnRulesSave.disabled = false;
     const repoLine = document.getElementById('rules-repo');
